@@ -24,6 +24,18 @@
   color: var(--ctp-text);
 }
 
+.observatory .ob-shell-nav.ob-shell-index {
+  flex-basis: 100%;
+  padding-block-start: .25rem;
+  border-block-start: 1px solid var(--ctp-surface0);
+}
+
+.observatory .ob-shell-nav .ob-shell-section-link {
+  text-decoration: underline;
+  text-decoration-color: var(--ctp-surface2);
+  text-underline-offset: .2em;
+}
+
 .observatory .ob-shell-nav .ob-shell-dashboard {
   color: var(--ctp-subtext1);
 }
@@ -85,7 +97,144 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The shared parent supplies one wrapper per emitted view, in source order. */
+.observatory .ob-coherent-section {
+  min-inline-size: 0;
+  margin-block: 1.5rem;
+  padding: clamp(.875rem, 2.5vw, 1.5rem);
+  border: 1px solid var(--ctp-surface0);
+  border-block-start-color: var(--ctp-surface2);
+  background: var(--ctp-mantle);
+  color: var(--ctp-text);
+  overflow-wrap: anywhere;
+  scroll-margin-block-start: 1rem;
+}
+
+.observatory .ob-coherent-section:target {
+  border-color: var(--ctp-sky);
+}
+
+.observatory .ob-coherent-section h2 {
+  margin-block: 0 .5rem;
+  font-size: 1.125rem;
+}
+
+.observatory .ob-coherent-section h3 {
+  margin-block: 1rem .375rem;
+  font-size: 1rem;
+}
+
+.observatory .ob-coherent-section p {
+  max-inline-size: 70ch;
+  margin-block: .5rem;
+  line-height: 1.55;
+}
+
+.observatory .ob-coherent-section dl {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr);
+  gap: .375rem 1rem;
+  max-inline-size: 60rem;
+}
+
+.observatory .ob-coherent-section dt {
+  color: var(--ctp-subtext0);
+}
+
+.observatory .ob-coherent-section dd {
+  margin-inline-start: 0;
+}
+
+.observatory .ob-coherent-section dd.ob-table-scroll {
+  overflow: visible;
+}
+
+.observatory .ob-coherent-section [role="region"][tabindex="0"] {
+  max-inline-size: 100%;
+  overflow: auto;
+  scrollbar-color: var(--ctp-surface2) var(--ctp-mantle);
+}
+
+.observatory .ob-coherent-section table {
+  inline-size: 100%;
+  margin-block: .75rem;
+  border-collapse: collapse;
+  color: var(--ctp-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.observatory .ob-coherent-section caption {
+  padding-block-end: .5rem;
+  color: var(--ctp-subtext1);
+  text-align: start;
+}
+
+.observatory .ob-coherent-section :is(th, td) {
+  padding: .5rem .625rem;
+  border-block-end: 1px solid var(--ctp-surface0);
+  vertical-align: top;
+  text-align: start;
+}
+
+.observatory .ob-coherent-section thead th {
+  background: var(--ctp-base);
+}
+
+/* Keep native two-column tables in the reading flow; only wide matrices scroll. */
+.observatory :is(#ob-workspace-flow, #ob-investigate-timeline) table {
+  table-layout: fixed;
+}
+
+.observatory #ob-period-compare table {
+  min-inline-size: 34rem;
+}
+
+.observatory #ob-latency-heatmap th[scope="row"] {
+  min-inline-size: 11rem;
+}
+
+.observatory #ob-latency-heatmap thead th:not(:first-child) {
+  min-inline-size: 4.5rem;
+}
+
+.observatory #ob-latency-heatmap td meter {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin-block-end: .25rem;
+}
+
+.observatory #ob-latency-heatmap .latency-count {
+  font-weight: 600;
+}
+
+.observatory .ob-coherent-section summary {
+  min-block-size: 2.75rem;
+  padding-block: .625rem;
+  color: var(--ctp-sky);
+  cursor: pointer;
+}
+
+.observatory .ob-coherent-section :is(summary, [role="region"][tabindex="0"]):focus-visible {
+  outline: 2px solid var(--ctp-sky);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .observatory :is(.ob-shell-nav, .ob-coherent-section) {
+    scroll-behavior: auto;
+  }
+}
+
 @media (max-width: 560px) {
+  .observatory .ob-coherent-section dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .observatory .ob-coherent-section dd + dt {
+    margin-block-start: .5rem;
+  }
+
   .observatory .ob-shell-nav {
     flex-basis: 100%;
     border-block-start: 1px solid var(--ctp-surface0);

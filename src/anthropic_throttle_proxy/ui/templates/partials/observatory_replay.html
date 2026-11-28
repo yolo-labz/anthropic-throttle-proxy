@@ -1,0 +1,50 @@
+<section aria-label="Request replay">
+  <h2>Request replay</h2>
+  {% if replay.coverage is not none %}
+    {% if replay.coverage.state == "complete" and replay.status == "observed" %}
+      <p>Complete coverage for the selected interval.</p>
+    {% elif replay.coverage.state == "sampled" %}
+      <p>Sampled coverage. Only supplied observations are shown.</p>
+    {% elif replay.coverage.state == "partial" %}
+      <p>Partial coverage. Only supplied observations are shown.</p>
+    {% endif %}
+    {% if replay.coverage.reasons %}
+      <p>Coverage notes: {{ replay.coverage.reasons | join(", ") }}.</p>
+    {% endif %}
+    {% if replay.coverage.gaps %}
+      <h3>Independently evidenced gaps (UTC, end excluded)</h3>
+      <ul>
+      {% for gap in replay.coverage.gaps %}
+        <li>
+          From <time datetime="{{ gap.start.isoformat() }}">{{ gap.start.isoformat() }}</time>
+          to <time datetime="{{ gap.end.isoformat() }}">{{ gap.end.isoformat() }}</time>.
+        </li>
+      {% endfor %}
+      </ul>
+    {% elif replay.coverage.state in ("partial", "sampled") %}
+      <p>No localized gaps were supplied. This does not establish continuous coverage.</p>
+    {% endif %}
+  {% endif %}
+  {% if replay.status != "observed" %}
+    <p>Replay unavailable ({{ replay.status }}). {{ replay.reason.message }}</p>
+  {% elif not replay.rows %}
+    <p>No attempt events were supplied for this interval.</p>
+  {% else %}
+    <h3>Supplied physical attempts (UTC)</h3>
+    <ol>
+    {% for row in replay.rows %}
+      <li>
+        <time datetime="{{ row.at.isoformat() }}">{{ row.at.isoformat() }}</time> —
+        {{ row.outcome | capitalize if row.outcome is not none else "Outcome unknown" }}.
+        {% if row.retry == "parent_supplied" %}
+          Retry parent in supplied events.
+        {% elif row.retry == "parent_unresolved" %}
+          Retry parent not in supplied events.
+        {% else %}
+          No retry parent supplied.
+        {% endif %}
+      </li>
+    {% endfor %}
+    </ol>
+  {% endif %}
+</section>

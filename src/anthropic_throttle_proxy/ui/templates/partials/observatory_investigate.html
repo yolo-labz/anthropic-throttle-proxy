@@ -1,0 +1,90 @@
+{% macro utc(instant) -%}
+<time datetime="{{ instant.isoformat() | e }}">{{ instant.isoformat(sep=' ') | e }}</time>
+{%- endmacro %}
+{% macro coverage(panel) -%}
+<p>Coverage: {{ panel.evidence.coverage.state | e }}.
+{% if panel.evidence.coverage.state in ('partial', 'sampled') %}Measured subset only; not a complete total.{% endif %}
+</p>
+{% if panel.evidence.coverage.reasons %}
+<ul aria-label="Coverage reasons">
+  {% for reason in panel.evidence.coverage.reasons %}<li>{{ reason | e }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if panel.evidence.coverage.gaps %}
+<ul aria-label="Known UTC gaps">
+  {% for gap in panel.evidence.coverage.gaps %}
+  <li>Gap: {{ utc(gap.start) }} to before {{ utc(gap.end) }}.</li>
+  {% endfor %}
+</ul>
+{% endif %}
+{%- endmacro %}
+{% macro unavailable(panel) -%}
+<p>Unavailable ({{ panel.status | e }}): {{ panel.reason.message | e }}</p>
+{%- endmacro %}
+{% macro series(panel) -%}
+  {% set evidence = panel.evidence %}
+  {% if evidence.scope and evidence.measure and evidence.unit %}
+  <p>{{ evidence.scope.population | e }}: {{ evidence.measure | e }} ({{ evidence.unit | e }}).</p>
+  {% endif %}
+  {{ coverage(panel) }}
+  {% if panel.status != 'observed' %}
+  {{ unavailable(panel) }}
+  {% elif panel.rows %}
+  <table>
+    <caption>{{ evidence.scope.population | e }}: {{ evidence.measure | e }} ({{ evidence.unit | e }})</caption>
+    <thead><tr><th scope="col">Observed at (UTC)</th><th scope="col">Measured value</th></tr></thead>
+    <tbody>
+      {% for point in panel.rows %}
+      <tr><td>{{ utc(point.observed_at) }}</td><td>{{ point.value | e }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No measured points were supplied. This is not a zero.</p>
+  {% endif %}
+{%- endmacro %}
+<section aria-label="Time investigation">
+  <h2>Time investigation</h2>
+  {% if investigate.selection_kind == 'w17_summary' %}
+  <p>Summary only. A loaded summary does not select or authorize a time interval.</p>
+  {% else %}
+  <p>Selected UTC interval: {{ utc(investigate.window.start) }} to before {{ utc(investigate.window.end) }}.</p>
+  <section aria-label="Selected scope">
+    <h3>Selected scope</h3>
+    {% for panel in investigate.selected %}{{ series(panel) }}{% endfor %}
+    {% if not investigate.selected %}<p>No matching series supplied for this scope.</p>{% endif %}
+  </section>
+  {% if investigate.independent %}
+  <section aria-label="Independent global observations">
+    <h3>Independent global observations</h3>
+    <p>These observations are not filtered by the selection. They do not contribute to the selected scope.</p>
+    {% for panel in investigate.independent %}{{ series(panel) }}{% endfor %}
+  </section>
+  {% endif %}
+  {% for panel in investigate.unavailable %}{{ series(panel) }}{% endfor %}
+  <section aria-label="Supplied exact records">
+    <h3>Supplied exact records</h3>
+    {% set records = investigate.records %}
+    {% if records is none %}
+    <p>Exact records unavailable: no subset was supplied.</p>
+    {% else %}
+    {{ coverage(records) }}
+    {% if records.status != 'observed' %}
+    {{ unavailable(records) }}
+    {% elif records.rows %}
+    <table>
+      <caption>Exact records in the supplied subset</caption>
+      <thead><tr><th scope="col">Observed at (UTC)</th><th scope="col">Record kind</th></tr></thead>
+      <tbody>
+        {% for record in records.rows %}
+        <tr><td>{{ utc(record.observed_at) }}</td><td>{{ record.kind | e }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>The supplied exact record subset is empty. This does not establish that no events occurred.</p>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+</section>

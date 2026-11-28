@@ -108,7 +108,13 @@ async def test_full_page_navigation_only_exposes_present_fragments(ssr, state):
     assert page.matching("id", "ob-main")[0][0] == "main"
     ids = Counter(attrs["id"] for _, attrs in page.tags if "id" in attrs)
     expected = ["/ui", "#ob-volume-title", "#ob-exact-data", "#ob-source"]
-    assert page.links == (expected if supported else ["/ui", "#ob-source"])
+    base_links = expected if supported else ["/ui", "#ob-source"]
+    assert page.links == base_links + [
+        "#ob-workspace-flow",
+        "#ob-latency-heatmap",
+        "#ob-period-compare",
+        "#ob-investigate-timeline",
+    ]
     assert not any(key.startswith("hx-") for _, attrs in page.tags for key in attrs)
     for href in page.links[1:]:
         parsed = urlsplit(urljoin(url, href))

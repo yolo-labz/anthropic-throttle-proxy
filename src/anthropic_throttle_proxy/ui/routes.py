@@ -20,8 +20,10 @@ import hashlib
 import ipaddress
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, TypedDict, cast
 from urllib.parse import urlparse
@@ -44,9 +46,18 @@ from .. import project_share as _project_share
 
 # Lazy import: keep the proxy hot path free of UI deps.
 from .. import proxy as _proxy
+from ..billing_reconciliation import BillingEstimate, BillingSettlement, reconcile_billing
 from ..limiter import FairBearerLimiter
 from . import auth as _auth
 from . import closure as _closure
+from . import observatory_compare as comparison
+from . import observatory_evidence as observation_evidence
+from . import observatory_flow as flow
+from . import observatory_forecast as forecast
+from . import observatory_health as operational_health
+from . import observatory_investigate as investigation
+from . import observatory_latency as latency
+from . import observatory_replay as replay
 from . import runway as _runway
 from . import signals as _signals
 from .presentation import apply_display, apply_workload, attach_provider_capacity, capacity_summary
@@ -1642,9 +1653,128 @@ async def _stop_history_sampler(app: web.Application) -> None:
     await _cancel(app.get("_history_sampler"))
 
 
+@dataclass(frozen=True)
+class ObservatoryFlowInput:
+    evidence: observation_evidence.Evidence
+    observations: tuple[flow.FlowObservation, ...]
+    requested_scope: observation_evidence.Scope | None = None
+    mapping: flow.MappingPin | None = None
+
+
+class ObservatoryComparisonInput(TypedDict):
+    reconciliation: comparison.W07Reconciliation
+    baseline: observation_evidence.Evidence
+    current: observation_evidence.Evidence
+    source_cutoff_epoch: int
+    verified_cutoffs_epoch: tuple[int, int]
+    aggregate_sha256: str
+    coverage_sha256: str
+    member_sha256: str
+
+
+class ObservatoryHealthInput(TypedDict):
+    scope: str
+    now: float
+    evidence: Mapping[operational_health.HealthSignal, operational_health.HealthEvidence]
+    max_age_s: Mapping[operational_health.HealthSignal, float]
+
+
+@dataclass(frozen=True)
+class ObservatoryInputs:
+    """Already-admitted inputs bound to the actual selection by the caller."""
+
+    workspace: ObservatoryFlowInput | None = None
+    histogram_windows: tuple[
+        tuple[observation_evidence.Window, latency.HistogramResult | None], ...
+    ] = ()
+    histogram_track: latency.HistogramTrack | None = None
+    periods: ObservatoryComparisonInput | None = None
+    timeline: investigation.TimelineInput | None = None
+    events: replay.ConsumerResult[tuple[replay.PhysicalAttemptEvent, ...]] | None = None
+    health: ObservatoryHealthInput | None = None
+    quota_history: forecast.QuotaHistoryResult | None = None
+    quota_freshness: forecast.FreshnessInput | None = None
+    forecast_policy: forecast.ForecastPolicy | None = None
+    estimate: BillingEstimate | None = None
+    settlement: BillingSettlement | None = None
+
+
+# Only a trusted in-process owner may bind this. It is not a reader, auth grant,
+# or wire API; the installed application has no admitted provider for it yet.
+OBSERVATORY_INPUTS: web.AppKey[Callable[[Mapping[str, Any]], ObservatoryInputs]] = web.AppKey(
+    "observatory_admitted_inputs", Callable
+)
+_OBSERVATORY_RENDER: web.AppKey[Callable[[Mapping[str, Any]], dict[str, Any]]] = web.AppKey(
+    "observatory_render_components", Callable
+)
+_OBSERVATORY_SECTION_IDS = (
+    "ob-workspace-flow",
+    "ob-latency-heatmap",
+    "ob-period-compare",
+    "ob-investigate-timeline",
+)
+
+
+def _observatory_sections(
+    ob: Mapping[str, Any],
+    *,
+    resolver: Callable[[Mapping[str, Any]], ObservatoryInputs] | None,
+) -> dict[str, Any]:
+    """Project typed data only after the existing guard and W17 selection succeed."""
+    # A W17 pin identifies usage-summary bytes, not any of the other sources.
+    # Do not attach live inputs to a pin or infer a temporal selection from it.
+    supplied = (
+        resolver(ob) if resolver is not None and not ob.get("frozen") else ObservatoryInputs()
+    )
+    missing = observation_evidence.Evidence(
+        None,
+        None,
+        None,
+        None,
+        None,
+        observation_evidence.Coverage("missing", ("workspace_batch_not_admitted",)),
+    )
+    workspace = supplied.workspace
+    timeline = supplied.timeline
+    if timeline is None and (digest := ob.get("loaded_sha256")):
+        timeline = investigation.TimelineInput(investigation.SummarySelectionRef(digest))
+    selection = timeline.selection_ref if timeline is not None else None
+    return {
+        "coherent_section_ids": _OBSERVATORY_SECTION_IDS,
+        "flow": flow.build_workspace_flow(
+            workspace.evidence if workspace is not None else missing,
+            workspace.observations if workspace is not None else None,
+            requested_scope=workspace.requested_scope if workspace is not None else None,
+            mapping=workspace.mapping if workspace is not None else None,
+        ),
+        "latency": latency.project_latency_heatmap(
+            supplied.histogram_windows, track=supplied.histogram_track
+        )
+        if supplied.histogram_track is not None
+        else None,
+        "comparison": comparison.build_w07_comparison(**supplied.periods)
+        if supplied.periods is not None
+        else comparison.build_w07_comparison(None),
+        "investigate": investigation.build_investigate(timeline) if timeline is not None else None,
+        "replay": replay.build_replay(selection, supplied.events)
+        if isinstance(selection, investigation.IntervalSelectionRef) and supplied.events is not None
+        else None,
+        "health": operational_health.assess_operational_health(**supplied.health)
+        if supplied.health is not None
+        else None,
+        "forecast": forecast.estimate_exhaustion(
+            supplied.quota_history,
+            freshness=supplied.quota_freshness,
+            policy=supplied.forecast_policy,
+        ),
+        "billing": reconcile_billing(supplied.estimate, supplied.settlement),
+    }
+
+
 def attach_ui(app: web.Application) -> None:
     """Wire jinja2 + the /ui routes onto an existing aiohttp app."""
     aiohttp_jinja2.setup(app, loader=jinja2.FileSystemLoader(str(_TEMPLATES)))
+    app[_OBSERVATORY_RENDER] = partial(_observatory_sections, resolver=app.get(OBSERVATORY_INPUTS))
     # Every dynamic /ui route goes through the opt-in gate (ui/auth.py); the
     # static assets stay open so the sign-in page can be styled.
     app.router.add_get("/ui", _auth.guard(index))

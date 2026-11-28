@@ -1,0 +1,57 @@
+{# One standalone source/coverage panel; callers supply a WorkspaceFlow as workspace_flow. #}
+{% set evidence = workspace_flow.evidence %}
+<section class="ob-workspace-flow-source" aria-labelledby="ob-workspace-flow-source-title">
+  <h2 id="ob-workspace-flow-source-title">Workspace attribution: source and coverage</h2>
+  {% if workspace_flow.selection == 'independent_global' %}
+    <p>Independent of the requested selection. These figures describe only the actual source population below.</p>
+  {% endif %}
+  <dl>
+    <dt>Source</dt>
+    <dd>{{ evidence.source.kind if evidence.source is not none else 'Unavailable' }}</dd>
+    <dt>Actual population</dt>
+    <dd>
+      {{ evidence.scope.population if evidence.scope is not none else 'Unavailable' }}
+      {% if evidence.scope is not none and evidence.scope.filters %}
+        (scoped by {{ evidence.scope.filters | map(attribute=0) | join(', ') }})
+      {% endif %}
+    </dd>
+    <dt>Actual observation window (UTC)</dt>
+    <dd>
+      {% if evidence.window is not none %}
+        <time datetime="{{ evidence.window.start.isoformat() }}">{{ evidence.window.start.isoformat() }}</time>
+        to <time datetime="{{ evidence.window.end.isoformat() }}">{{ evidence.window.end.isoformat() }}</time>
+        ({{ 'end excluded' if evidence.window.half_open else 'edge semantics unproved' }})
+      {% else %}Unavailable{% endif %}
+    </dd>
+    <dt>Independent coverage</dt>
+    <dd>
+      {{ evidence.coverage.state | capitalize }}
+      {% if evidence.coverage.reasons %}({{ evidence.coverage.reasons | join(', ') }}){% endif %}
+    </dd>
+  </dl>
+  {% if workspace_flow.measured is none %}
+    <p>Unavailable: no compatible measured amount for this source and scope.</p>
+  {% else %}
+    <table>
+      <caption>Workspace attribution at actual source scope — {{ evidence.measure | replace('_', ' ') }} (tokens)</caption>
+      <thead><tr><th scope="col">Accounting</th><th scope="col">Exact measured amount</th></tr></thead>
+      <tbody>
+        <tr>
+          <th scope="row">{{ 'Complete source total' if workspace_flow.complete_total is not none else 'Measured source subtotal' }}</th>
+          <td>{{ workspace_flow.measured }}</td>
+        </tr>
+        <tr>
+          <th scope="row">Allocated to workspaces</th>
+          <td>{{ workspace_flow.allocated if workspace_flow.allocated is not none else 'No measured amount' }}</td>
+        </tr>
+        <tr>
+          <th scope="row">Unallocated</th>
+          <td>{{ workspace_flow.unallocated if workspace_flow.unallocated is not none else 'No measured amount' }}</td>
+        </tr>
+      </tbody>
+    </table>
+  {% endif %}
+  {% if workspace_flow.unknown_amounts %}
+    <p>Observations with unknown amounts: {{ workspace_flow.unknown_amounts }}. These are not counted as zero.</p>
+  {% endif %}
+</section>

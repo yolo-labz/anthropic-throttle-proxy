@@ -11,6 +11,13 @@
   <link rel="stylesheet" href="/ui/static/observatory-shell.css?v={{ asset_v }}">
 </head>
 <body class="observatory">
+{% if components | default(false) %}
+  {% set workspace_flow = components.flow %}
+  {% set latency_heatmap = components.latency %}
+  {% set comparison = components.comparison %}
+  {% set investigate = components.investigate %}
+  {% set replay = components.replay %}
+{% endif %}
 <a class="ob-skip" href="#ob-main">Skip to main content</a>
 <header class="ob-masthead">
   <div class="ob-brand"><span class="ob-brand-mark" aria-hidden="true"></span><span>THROTTLER</span><span class="ob-divider" aria-hidden="true">/</span><span class="ob-eyebrow">PROVIDER OBSERVATORY</span></div>
@@ -112,6 +119,70 @@
   {% else %}
   <section class="ob-missing" aria-labelledby="ob-missing-title"><p class="ob-eyebrow">SOURCE GAP</p><h2 id="ob-missing-title">Usage observation unavailable.</h2><p>{{ ob.error }}</p><p>No volume, percentage or capacity verdict can be derived from an unavailable summary.</p><a href="/ui">Return to the dashboard</a></section>
   <aside class="ob-inspector ob-missing-source" id="ob-source"><h2>Required source</h2><p>This view reads the dashboard’s existing <code>usage-summary.v1</code> publication. It starts no collector and makes no provider requests.</p></aside>
+  {% endif %}
+  {% set coherent_partials = {
+    'ob-workspace-flow': 'partials/observatory_flow.html',
+    'ob-latency-heatmap': 'partials/observatory_latency.html',
+    'ob-period-compare': 'partials/observatory_compare.html',
+    'ob-investigate-timeline': 'partials/observatory_investigate.html'
+  } %}
+  {% for section_id in coherent_section_ids | default((), true) | select('in', coherent_partials) | unique %}
+  <div class="ob-coherent-section" id="{{ section_id }}">
+    {% if section_id == 'ob-latency-heatmap' and latency_heatmap is none %}
+    <section>
+      <h2>Forwarded request latency</h2>
+      <p>Unavailable: no admitted histogram selection.</p>
+    </section>
+    {% elif section_id == 'ob-investigate-timeline' and investigate is none %}
+    <section>
+      <h2>Time investigation</h2>
+      <p>Unavailable: no admitted interval or loaded summary.</p>
+    </section>
+    {% else %}
+    {% if section_id == 'ob-investigate-timeline' and investigate.selection_kind == 'w17_summary' %}
+    <p>Interval observations unavailable for a summary-only selection.</p>
+    {% endif %}
+    {% include coherent_partials[section_id] %}
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if components | default(false) %}
+  <div class="ob-coherent-section">
+    {% if replay is not none %}{% include 'partials/observatory_replay.html' %}
+    {% else %}<section><h2>Request replay</h2><p>Unavailable: no admitted attempt events for a selected interval.</p></section>{% endif %}
+  </div>
+  <div class="ob-coherent-section"><section>
+    <h2>Operational health</h2>
+    {% if components.health is none %}
+    <p>Unavailable: no admitted runtime signals and age policy.</p>
+    {% else %}
+    <dl>{% for signal, reading in components.health.items() %}
+      <dt>{{ signal | replace('_', ' ') }}</dt>
+      <dd>{% if reading.current is none %}Unavailable: {{ reading.reason | replace('_', ' ') }}{% elif reading.current %}Yes{% else %}No{% endif %}</dd>
+    {% endfor %}</dl>
+    {% endif %}
+  </section></div>
+  <div class="ob-coherent-section"><section>
+    <h2>Quota exhaustion forecast</h2>
+    {% if components.forecast.estimate is not none %}
+    <p>Estimated seconds to exhaustion after observation: {{ components.forecast.estimate.eta_after_observation_s | round(1) }}.</p>
+    {% elif components.forecast.state == 'unknown' %}
+    <p>Unavailable: {{ components.forecast.reason | replace('_', ' ') }}.</p>
+    {% else %}<p>{{ components.forecast.reason | replace('_', ' ') }}.</p>{% endif %}
+    {% if components.forecast.observed_reset_at is not none %}
+    <p>Observed reset: <time datetime="{{ components.forecast.observed_reset_at.isoformat() }}">{{ components.forecast.observed_reset_at.isoformat() }}</time>.</p>
+    {% endif %}
+  </section></div>
+  <div class="ob-coherent-section"><section>
+    <h2>Billing reconciliation</h2>
+    {% if components.billing.value is none %}
+    <p>Unavailable: {{ components.billing.reason.message }}.</p>
+    {% else %}
+    <dl><dt>Estimated</dt><dd>{{ components.billing.value.estimated }} {{ components.billing.value.currency }}</dd>
+    <dt>Settled</dt><dd>{{ components.billing.value.settled }} {{ components.billing.value.currency }}</dd>
+    <dt>Difference (settled minus estimated)</dt><dd>{{ components.billing.value.delta }} {{ components.billing.value.currency }}</dd></dl>
+    {% endif %}
+  </section></div>
   {% endif %}
 </main>
 <footer class="ob-footer"><span>THROTTLER / OBSERVATORY</span><span>Read-only aggregate instrument · source-scoped attribution</span><span>build {{ asset_v }}</span></footer>

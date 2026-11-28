@@ -321,8 +321,10 @@ async def index(request: web.Request) -> web.Response:
         ) from None
     except ValueError as exc:
         raise web.HTTPBadRequest(text=str(exc), headers={"Cache-Control": "no-store"}) from None
-    from .routes import _ASSET_V
+    from .routes import _ASSET_V, _OBSERVATORY_RENDER
 
+    render_components = request.app.get(_OBSERVATORY_RENDER)
+    components = render_components(context) if render_components is not None else {}
     response = aiohttp_jinja2.render_template(
         "observatory.html",
         request,
@@ -332,6 +334,8 @@ async def index(request: web.Request) -> web.Response:
             "roles": ROLES,
             "columns": COLUMNS,
             "asset_v": _ASSET_V,
+            "components": components,
+            **({"coherent_section_ids": components["coherent_section_ids"]} if components else {}),
         },
     )
     response.headers["Cache-Control"] = "no-store"
