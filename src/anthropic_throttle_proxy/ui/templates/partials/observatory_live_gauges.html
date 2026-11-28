@@ -1,0 +1,38 @@
+{% if live_gauges is defined and live_gauges is not none and (live_gauges.groups or live_gauges.reason) -%}
+<section class="ob-viz ob-viz--live-gauges" aria-label="Live usage gauges">
+  <h3 class="ob-viz__title">Live usage gauges</h3>
+  {% if live_gauges.reason %}<p class="ob-viz__note ob-viz--unknown">{{ live_gauges.reason }}</p>{% endif %}
+  {% for heading, cards in live_gauges.groups %}
+  <section aria-label="{{ heading }}">
+    <h4 class="ob-viz__title">{{ heading }}</h4>
+    <div class="ob-live-card-grid">
+    {% for card in cards %}
+    {% set section = 'gauges' if heading == 'Current usage' else 'rates' %}
+    {% set raw_rows = live_snapshot.get(section, []) if live_snapshot is defined else [] %}
+    {% set raw = raw_rows[loop.index0] if loop.index0 < raw_rows | length else none %}
+    {% set label -%}{{ card.label }}{% for dimension, value in card.scope %} · {{ dimension }}: {{ value }}{% endfor %}{%- endset %}
+    <article class="ob-viz__meta ob-live-card ob-viz--{{ card.status }}"{% if raw %} data-observatory-live-section="{{ section }}" data-observatory-live-key="{{ raw.key }}" data-observatory-live-source="{{ raw.source_key }}"{% endif %}>
+      <h5 class="ob-viz__label">{{ label }}</h5>
+      <p><strong data-observatory-live-field="status">{{ card.status | capitalize }}</strong> · <bdi data-observatory-live-field="value">{{ raw.value if raw and raw.value is not none else card.value if card.value is not none else 'Value unavailable' }}</bdi>{% if raw %} {{ raw.unit }}{% endif %}</p>
+      {% if card.meter_percent is not none %}
+      <meter{% if raw %} data-observatory-live-meter{% endif %} class="ob-viz__plot" min="0" max="100" value="{{ card.meter_percent }}" aria-label="{{ label }} utilization" aria-valuetext="{{ card.meter_text }}">{{ card.meter_text }}</meter>
+      {% endif %}
+      <p class="ob-viz__note" data-observatory-live-field="reason">{{ card.reason or '' }}</p>
+      {% if card.reset_text %}
+      <p>{{ card.reset_text }}{% if card.reset_at %} <time datetime="{{ card.reset_at.isoformat() }}">{{ card.reset_at.isoformat() }}</time>{% endif %}</p>
+      {% endif %}
+      <details>
+        <summary class="ob-viz__inspect">{{ label }} — exact values</summary>
+        <dl>
+          <dt>Reading</dt><dd><bdi{% if raw %} data-observatory-live-field="value"{% endif %}>{{ raw.value if raw and raw.value is not none else card.value if card.value is not none else 'Not measured' }}</bdi>{% if raw %} {{ raw.unit }}{% endif %}</dd>
+          {% for name, value in card.fields %}<dt>{{ name }}</dt><dd><bdi>{{ value }}</bdi></dd>{% endfor %}
+          <dt>Observation time (UTC)</dt><dd><time{% if raw %} data-observatory-live-field="observed_at"{% endif %}{% if card.observed_at %} datetime="{{ card.observed_at.isoformat() }}"{% endif %}>{{ card.observed_at.isoformat() if card.observed_at else 'Unavailable' }}</time></dd>
+        </dl>
+      </details>
+    </article>
+    {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</section>
+{%- endif %}

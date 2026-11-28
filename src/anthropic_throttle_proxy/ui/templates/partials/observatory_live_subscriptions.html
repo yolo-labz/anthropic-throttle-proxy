@@ -1,0 +1,64 @@
+{% if live_snapshot is defined %}
+{% include 'partials/observatory_live_subscription_cards.html' %}
+{% else %}
+{% autoescape true %}
+{% macro timestamp(time) -%}
+  {%- if time is not none -%}<time datetime="{{ time.datetime }}">{{ time.label }}</time>{%- else -%}Unknown{%- endif -%}
+{%- endmacro %}
+{% macro reset_text(card) -%}
+  {%- if card.reset_date -%}Reported reset date <time datetime="{{ card.reset_date }}">{{ card.reset_date[8:10] }}/{{ card.reset_date[5:7] }}/{{ card.reset_date[:4] }}</time> — exact time unknown; no countdown.
+  {%- else -%}{{ card.countdown }}{%- endif -%}
+{%- endmacro %}
+{% macro count(value, unit) -%}
+  {%- if value is not none and unit is not none -%}{{ value }}{% if unit == 'percent' %}%{% else %} {{ unit }}{% endif %}{%- else -%}Unknown{%- endif -%}
+{%- endmacro %}
+<section class="ob-viz ob-viz--subscription" aria-label="Subscription usage">
+  <h2>Subscription usage</h2>
+  {% for card in subscription_cards %}
+  <article class="ob-viz ob-viz--subscription-card" aria-label="{{ card.label }}"{% if card.live_key %} data-observatory-live-section="subscriptions" data-observatory-live-key="{{ card.live_key }}" data-observatory-live-state="{{ card.status }}"{% endif %}>
+    <h3>{{ card.label }}</h3>
+    <p class="ob-viz__meta">
+      <strong>Provider:</strong> {{ card.scope.get('provider', 'Unknown') }} ·
+      <strong>Account:</strong> {{ card.scope.get('account', 'Unknown') }} ·
+      <strong>Window:</strong> {{ card.scope.get('window', 'Unknown') }}
+    </p>
+    <p class="ob-viz__meta">{% if card.plan %}<strong>Plan:</strong> {{ card.plan }}. {% endif %}<strong>Paid routing:</strong> {{ card.eligibility }}</p>
+    {% if card.scope.get('lane') or card.scope.get('family') or card.scope.get('meter') or card.scope.get('model') %}
+    <p class="ob-viz__meta">
+      {% for key in ('lane', 'family', 'meter', 'model') %}{% if card.scope.get(key) %}<strong>{{ key | capitalize }}:</strong> {{ card.scope[key] }}. {% endif %}{% endfor %}
+    </p>
+    {% endif %}
+    <p class="ob-viz__note"><strong>{{ card.status | capitalize }}.</strong>{% if card.status == 'stale' %} Last reported values; not current.{% endif %}{% if card.reason %} {{ card.reason }}{% endif %}</p>
+    {% if card.live_key %}
+    <p class="ob-viz__meta"><strong>Live usage:</strong>
+      {% if card.used_percent is not none %}<span data-observatory-live-field="used_percent">{{ card.used_percent }}</span>%
+      {% elif card.used is not none %}<span data-observatory-live-field="used">{{ card.used }}</span> {{ card.unit }}
+      {% else %}Unknown; see server observation below.{% endif %}
+      <span data-observatory-live-field="status">{{ card.status }}</span>
+    </p>
+    <p class="ob-viz__meta"><strong>Reset countdown:</strong> {% if card.reset_epoch is not none %}<span data-observatory-reset-at="{{ card.reset_epoch }}" data-observatory-live-state="{{ card.status }}">{{ card.countdown }}</span>{% else %}{{ reset_text(card) }}{% endif %}</p>
+    {% elif card.used_percent is not none and card.status == 'measured' %}
+    <p><strong>Observed usage percentage</strong>
+      <meter min="0" max="100" value="{{ card.used_percent }}" aria-label="Observed usage percentage">{{ card.used_percent }}%</meter>
+      {{ card.used_percent }}%
+    </p>
+    {% endif %}
+    <table>
+      <caption>{{ card.label }} — exact values from the server observation</caption>
+      <tbody>
+        <tr><th scope="row">Used</th><td>{{ count(card.used, card.unit) }}{% if card.used_percent is not none %}{% if card.used is not none %}; {% else %} (count); {% endif %}{{ card.used_percent }}% observed{% endif %}</td></tr>
+        <tr><th scope="row">Limit</th><td>{% if card.quota_state %}{{ card.quota_state }}{% else %}{{ count(card.limit, card.unit) }}{% endif %}</td></tr>
+        <tr><th scope="row">Remaining</th><td>{{ count(card.remaining, card.unit) }}</td></tr>
+        <tr><th scope="row">Source observation</th><td>{{ timestamp(card.observed) }}{% if card.age %} ({{ card.age }} ago at render){% endif %}</td></tr>
+        <tr><th scope="row">Reset countdown</th><td>{{ reset_text(card) }}{% if card.reset is not none %} — reported reset {{ timestamp(card.reset) }}{% endif %}</td></tr>
+        <tr><th scope="row">Source-relative usage delta</th><td>{% if card.delta %}{{ card.delta.value }} {{ card.delta.unit }} from {{ timestamp(card.delta['from']) }} to {{ timestamp(card.delta.to) }}{% else %}Unavailable: no compatible earlier observation.{% endif %}</td></tr>
+      </tbody>
+    </table>
+  </article>
+  {% else %}
+  <p class="ob-viz__note">No subscription window observations are available.</p>
+  {% endfor %}
+</section>
+{% endautoescape %}
+
+{% endif %}

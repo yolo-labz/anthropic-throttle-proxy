@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/ui/static/observatory.css?v={{ asset_v }}">
   <link rel="stylesheet" href="/ui/static/observatory-shell.css?v={{ asset_v }}">
   <link rel="stylesheet" href="/ui/static/observatory-visuals.css?v={{ asset_v }}">
+  {% if live_endpoint | default(false) %}<script type="module" src="/ui/static/observatory_live_dashboard.js?v={{ asset_v }}"></script>{% endif %}
 </head>
 <body class="observatory">
 {% if components | default(false) %}
@@ -33,6 +34,9 @@
     <div><p class="ob-eyebrow">01 / USAGE ATTRIBUTION</p><h1 id="ob-title">Where the volume goes.</h1><p class="ob-subtitle">Provider → model. One source window. Every count inspectable.</p></div>
     {% if ob.state == "ok" and not ob.frozen|default(false) %}<div class="ob-snapshot"><span class="ob-snapshot-mark" aria-hidden="true"></span><span>Manual snapshot<br><small>Refresh with “Update view”</small></span></div>{% endif %}
   </section>
+  {% if live_panel | default(false) %}
+    {% include "partials/observatory_live_panel.html" %}
+  {% endif %}
   {% if ob.state == "ok" %}
   <form class="ob-controls" method="get" action="/ui/observatory" aria-label="Filter usage attribution">
     {% if ob.frozen|default(false) %}<input type="hidden" name="mode" value="frozen"><input type="hidden" name="as_of" value="{{ ob.loaded_sha256 }}">{% endif %}

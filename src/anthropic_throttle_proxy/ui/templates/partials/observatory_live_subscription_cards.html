@@ -1,0 +1,55 @@
+{% autoescape true %}
+<section class="ob-viz ob-live-subscriptions" aria-labelledby="ob-live-provider-windows-title">
+  <h4 id="ob-live-provider-windows-title" class="ob-viz__title">Provider windows</h4>
+  <div class="ob-live-card-grid" data-observatory-chart-container="subscriptions">
+  {% for card in subscription_cards %}
+    {% set ident = 'ob-live-subscription-' ~ loop.index %}
+    {% set bound = live_endpoint | default(false) and card.key | default(false) %}
+    <article class="ob-live-card ob-viz--{{ card.status }}"{% if bound %} data-observatory-live-chart="gauge" data-observatory-live-section="subscriptions" data-observatory-live-key="{{ card.key }}" data-observatory-live-source="{{ card.source_key }}"{% endif %} data-observatory-live-state="{{ card.status }}">
+      <header class="ob-live-card-head">
+        <div><p class="ob-eyebrow">{{ card.scope.get('provider', 'Provider') }} · <span data-observatory-detail="plan">{{ card.plan or 'Plan unavailable' }}</span></p><h5 id="{{ ident }}-title">{{ card.scope.get('lane', card.scope.get('account', card.label)) }}</h5></div>
+        <span class="ob-live-pill" data-observatory-live-field="status">{{ card.status }}</span>
+      </header>
+      <p class="ob-live-window">{{ card.scope.get('window', card.scope.get('meter', 'Window unavailable')) }}</p>
+      <div class="ob-live-dial-row">
+        <div class="ob-live-dial">
+          <svg viewBox="0 0 120 120" width="120" height="120" role="img" aria-labelledby="{{ ident }}-title {{ ident }}-value" data-observatory-chart-plot>
+            <circle cx="60" cy="60" r="48" class="ob-live-dial-track" fill="none" stroke-width="12" />
+            <g data-observatory-chart-marks>{% if card.used_percent is not none and card.status == 'measured' %}<circle data-observatory-chart-id="arc" cx="60" cy="60" r="48" pathLength="100" transform="rotate(-90 60 60)" stroke-width="12" fill="none" stroke="currentColor" stroke-dasharray="{{ card.used_percent }} {{ 100 - card.used_percent }}" />{% endif %}</g>
+          </svg>
+          <p id="{{ ident }}-value" class="ob-live-dial-value"><span data-observatory-detail="dial_percent">{{ card.used_percent if card.used_percent is not none else '—' }}</span><small data-observatory-detail="dial_unit">{{ '% used' if card.used_percent is not none else 'usage unknown' }}</small></p>
+        </div>
+        <dl class="ob-live-card-facts">
+          <div><dt>Reset in</dt><dd><span data-observatory-reset-at="{{ card.reset_epoch if card.reset_epoch is not none else '' }}">{{ card.countdown }}</span></dd></div>
+          <div><dt>Recorded reset</dt><dd><span data-observatory-detail="reset_date">{{ card.reset_date or (card.reset.label if card.reset else 'Unavailable') }}</span><small data-observatory-detail="reset_precision">{{ 'Reported date; exact time unknown.' if card.reset_date else '' }}</small></dd></div>
+          <div><dt>Usage change</dt><dd data-observatory-detail="delta">{% if card.delta %}{{ card.delta.value }} {{ card.delta.unit }}{% else %}Awaiting comparable readings{% endif %}</dd></div>
+          <div><dt>Observation age</dt><dd data-observatory-detail="age">{{ card.age or 'Unavailable' }}</dd></div>
+        </dl>
+      </div>
+      <p class="ob-live-card-note">Observed burn rate: <span data-observatory-detail="burn_rate">{{ card.burn_rate | default(none) or "Awaiting comparable readings" }}</span></p>
+      <p class="ob-live-card-note" data-observatory-live-field="reason">{{ card.reason or '' }}</p>
+      <p class="ob-live-eligibility" data-observatory-detail="eligibility">{{ card.eligibility }}</p>
+      <p class="ob-live-eligibility">Quota type: <span data-observatory-detail="quota_state">{{ card.quota_state or 'Not reported' }}</span>. Numeric usage remains separate.</p>
+      <details class="ob-live-card-exact">
+        <summary>Inspect window details</summary>
+        <p>{{ card.label }}</p>
+        <p>Plan: <span data-observatory-detail="plan">{{ card.plan or 'Unknown' }}</span>. Account: {{ card.scope.get('account', 'Unknown') }}. Source: {{ card.source_key | default('Not supplied') }}.</p>
+        <table class="ob-viz__table"><caption>Exact subscription observation</caption><thead><tr><th scope="col">Reading</th><th scope="col">Exact value</th><th scope="col">Unit or context</th></tr></thead>
+          <tbody data-observatory-chart-rows>
+          {% for key,label,value,unit in [
+            ('used','Used',card.used,card.unit),('limit','Limit',card.limit,card.unit),
+            ('remaining','Remaining',card.remaining,card.unit),('used_percent','Used percentage',card.used_percent,'%'),
+            ('status','Status',card.status,card.reason or ''),('observed_at','Source observation',card.observed.label if card.observed else none,''),
+            ('scope','Scope',card.scope,'source-local'),('reset_at','Recorded reset',card.reset.label if card.reset else card.reset_date,'')
+          ] %}<tr data-observatory-chart-id="{{ key }}"><th scope="row">{{ label }}</th><td>{{ value if value is not none else 'Unknown' }}</td><td>{{ unit or '' }}</td></tr>{% endfor %}
+          </tbody>
+        </table>
+        <p>Source-relative usage delta: <span data-observatory-detail="delta">{% if card.delta %}{{ card.delta.value }} {{ card.delta.unit }}{% else %}Unavailable: no compatible earlier observation.{% endif %}</span></p>
+        <p>Recorded reset: <span data-observatory-detail="reset_date">{{ card.reset_date or (card.reset.label if card.reset else 'Unavailable') }}</span>. <span data-observatory-detail="reset_precision">{{ 'Reported date; exact time unknown.' if card.reset_date else '' }}</span></p>
+        <p>Reset countdown: <span data-observatory-reset-at="{{ card.reset_epoch if card.reset_epoch is not none else '' }}">{{ card.countdown }}</span></p>
+      </details>
+    </article>
+  {% else %}<p class="ob-viz__note">No subscription window observations are available.</p>{% endfor %}
+  </div>
+</section>
+{% endautoescape %}

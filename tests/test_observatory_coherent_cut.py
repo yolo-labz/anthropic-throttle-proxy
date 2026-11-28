@@ -307,7 +307,17 @@ async def test_route_sections_match_native_nav_and_explain_unavailable_without_n
         assert broken != html
         with pytest.raises((AssertionError, ValueError)):
             _check_section_links(_DOM(broken).root, uri)
-    assert not list(doc.elements("script"))
+    scripts = list(doc.elements("script"))
+    if state == "frozen":
+        assert not scripts
+    else:
+        assert len(scripts) == 2
+        assert {
+            (node.attrs.get("type"), node.attrs.get("src", "").split("?")[0]) for node in scripts
+        } == {
+            ("module", "/ui/static/observatory_live_dashboard.js"),
+            ("application/json", ""),
+        }
     assert not any(
         key.startswith(("hx-", "on")) or key == "autofocus"
         for n in doc.elements()

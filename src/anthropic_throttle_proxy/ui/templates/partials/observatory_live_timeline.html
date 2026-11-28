@@ -1,0 +1,71 @@
+{# SSR input: live_timeline from build_live_timeline(envelope.history). #}
+{% macro scope(track) -%}
+  <p class="ob-viz__meta">Source: <bdi>{{ track.source_key | e }}</bdi>{% for dimension, value in track.scope %}; {{ dimension | e }}: <bdi>{{ value | e }}</bdi>{% endfor %}.</p>
+{%- endmacro %}
+<section data-observatory-chart-container="history" class="ob-viz ob-viz--timeline" aria-labelledby="{{ live_timeline.id | e }}-title">
+  <h2 id="{{ live_timeline.id | e }}-title" class="ob-viz__title">Live timeline</h2>
+  {% if live_timeline.source_key is not none %}
+  <p class="ob-viz__meta">Selected source: <bdi>{{ live_timeline.source_key | e }}</bdi>.</p>
+  {% endif %}
+  {% if live_timeline.reason %}
+  <p class="ob-viz__note ob-viz--unknown">{{ live_timeline.reason | e }}</p>
+  {% endif %}
+  {% if live_timeline.start_label is not none %}
+  <p class="ob-viz__meta">Each series shows its retained UTC observation range.</p>
+  <p class="ob-viz__note">Only supplied observations are shown. Dashed lines mark reported non-measured instants; no points are connected and blank time is not treated as zero.</p>
+  {% for track in live_timeline.tracks %}
+  {% if track.rows %}
+  <figure data-observatory-live-chart="history" data-observatory-live-section="history" data-observatory-live-key="{{ track.key }}" data-observatory-live-source="{{ track.source_key }}" data-observatory-chart-table="{{ live_timeline.id }}-rows-{{ loop.index }}">
+    <figcaption class="ob-viz__title">{{ track.label | e }} ({{ track.unit | e }})</figcaption>
+    {{ scope(track) }}
+    <p class="ob-viz__meta" data-observatory-chart-scale>{% if track.low is not none %}{{ track.low | e }} to {{ track.high | e }} {{ track.unit | e }}{% else %}Scale unavailable; exact values retained.{% endif %}</p>
+    <p class="ob-viz__note" data-observatory-chart-status>{{ track.plot_reason or '' }}</p>
+    <div class="ob-viz__scroller" role="region" tabindex="0" aria-label="{{ track.label | e }} ({{ track.unit | e }}) plot">
+      <svg data-observatory-chart-plot class="ob-viz__plot" viewBox="0 0 664 142" width="100%" height="142" role="group" aria-label="{{ track.label | e }} ({{ track.unit | e }}) — observed UTC points">
+        <path class="ob-viz__axis" d="M {{ live_timeline.left }} {{ live_timeline.top }} V {{ live_timeline.bottom }} H {{ live_timeline.right }}" fill="none" stroke="currentColor" />
+        <text class="ob-viz__label" x="{{ live_timeline.left }}" y="132" data-observatory-chart-start>{{ live_timeline.start_label | e }}</text>
+        <text class="ob-viz__label" x="{{ live_timeline.right }}" y="132" text-anchor="end" data-observatory-chart-end>{{ live_timeline.end_label | e }}</text>
+        <g data-observatory-chart-gaps>{% for row in track.rows if row.status != 'measured' %}
+        <line data-observatory-chart-id="{{ row.timestamp }}" class="ob-viz--gap" x1="{{ row.x }}" x2="{{ row.x }}" y1="{{ live_timeline.top }}" y2="{{ live_timeline.bottom }}" stroke="currentColor" stroke-dasharray="4 3"><title>{{ row.status | e }}: {{ row.reason | e }}</title></line>
+        {% endfor %}
+        </g><g data-observatory-chart-marks>{% for row in track.rows if row.y is not none %}
+        <a data-observatory-chart-id="{{ row.timestamp }}" class="ob-viz__inspect" tabindex="0" href="#{{ row.id | e }}" aria-label="{{ track.label | e }} ({{ track.unit | e }}): {{ row.value | e }} at UTC epoch {{ row.timestamp | e }}">
+          <circle class="ob-viz__mark ob-viz--current{% if row.zero %} ob-viz--zero{% endif %}" cx="{{ row.x }}" cy="{{ row.y }}" r="4" fill="{% if row.zero %}none{% else %}currentColor{% endif %}" stroke="currentColor"><title>{{ track.label | e }} ({{ track.unit | e }}): {{ row.value | e }}</title></circle>
+        </a>
+        {% endfor %}
+        </g>
+      </svg>
+    </div>
+  </figure>
+  {% endif %}
+  {% endfor %}
+  {% endif %}
+  <section aria-labelledby="{{ live_timeline.id | e }}-exact">
+    <h3 id="{{ live_timeline.id | e }}-exact" class="ob-viz__title" tabindex="-1">Exact live observations</h3>
+    {% if not live_timeline.tracks %}<p data-observatory-empty-state="history">No exact observations supplied.</p>{% endif %}
+    {% for track in live_timeline.tracks %}
+    {{ scope(track) }}
+    {% if track.dropped %}<p class="ob-viz__note">Showing the last 360 observations; older observations are outside this retention limit.</p>{% endif %}
+    {% if track.rows %}
+    <div class="ob-viz__scroller" role="region" tabindex="0" aria-label="{{ track.label | e }} ({{ track.unit | e }}) exact values">
+      <table class="ob-viz__table">
+        <caption>{{ track.label | e }} ({{ track.unit | e }})</caption>
+        <thead><tr><th scope="col">Observed UTC</th><th scope="col">Epoch seconds</th><th scope="col">Value ({{ track.unit | e }})</th><th scope="col">State</th><th scope="col">Reason</th></tr></thead>
+        <tbody id="{{ live_timeline.id }}-rows-{{ loop.index }}" data-observatory-chart-rows>
+          {% for row in track.rows %}
+          <tr data-observatory-chart-id="{{ row.timestamp }}" id="{{ row.id | e }}" tabindex="-1">
+            <td><time datetime="{{ row.utc.isoformat() | e }}">{{ row.utc.strftime('%d/%m/%Y %H:%M:%S.%f UTC') | e }}</time></td>
+            <td>{{ row.timestamp | e }}</td>
+            <td>{% if row.value is none %}—{% else %}{{ row.value | e }}{% endif %}</td>
+            <td>{{ row.status | e }}</td><td>{{ row.reason or '' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="ob-viz__note ob-viz--unknown">{{ track.label | e }} ({{ track.unit | e }}): no samples retained.</p>
+    {% endif %}
+    {% endfor %}
+  </section>
+</section>

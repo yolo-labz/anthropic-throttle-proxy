@@ -300,7 +300,12 @@ async def test_every_ui_route_refuses_an_untokened_remote(gated):
             continue
         if path.startswith(open_ok):
             continue
-        checked.append((r.method, path))
+        methods = (
+            ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+            if r.method == "*"
+            else (r.method,)
+        )
+        checked.extend((method, path) for method in methods)
     assert {p for _, p in checked} >= {"/ui", "/ui/usage", "/ui/cache"} | guarded_api
     client = TestClient(TestServer(app))
     await client.start_server()

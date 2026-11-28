@@ -1,0 +1,171 @@
+{# N02 passes live_panel plus optional owner-built live_gauges, subscription_cards,
+   live_timeline and live_latency. No collection, refresh or route in this partial. #}
+{% autoescape true %}
+{% macro observed(value) %}
+  {% if value %}<time datetime="{{ value.iso }}">{{ value.label }}</time>{% else %}Not supplied{% endif %}
+{% endmacro %}
+{% macro value_with_unit(value, unit) %}
+  {% if value is not none %}{{ value }} {{ unit }}{% else %}Unknown{% endif %}
+{% endmacro %}
+{% macro state(row, bind=false) %}
+  <strong{% if bind %} data-observatory-live-field="status"{% endif %}>{{ row.status | capitalize }}</strong>{% if row.reason %} · {% endif %}<span{% if bind %} data-observatory-live-field="reason"{% endif %}>{{ row.reason or '' }}</span>
+{% endmacro %}
+{% macro row_attrs(row, section) %}
+{% if live_endpoint | default(none) == '/ui/observatory/live' and row.key %}data-observatory-live-section="{{ section }}" data-observatory-live-key="{{ row.key }}" data-observatory-live-source="{{ row.source }}" data-observatory-live-state="{{ row.status }}"{% endif %}
+{% endmacro %}
+{% macro reading(value, unit, field, bind) %}
+  <span{% if bind %} data-observatory-live-field="{{ field }}"{% endif %}>{{ value if value is not none else 'Unknown' }}</span>{% if value is not none and unit %} {{ unit }}{% endif %}
+{% endmacro %}
+{% macro scope(row) %}
+  {{ row.scope | join(' · ') if row.scope else 'No narrower scope supplied' }}
+{% endmacro %}
+{% macro measure_table(rows, section, caption, table_id) %}
+  <div class="ob-table-scroll" role="region" aria-labelledby="{{ table_id }}" tabindex="0">
+    <table class="ob-table">
+      <caption id="{{ table_id }}">{{ caption }}</caption>
+      <thead><tr><th scope="col">Reading</th><th scope="col">Exact value</th><th scope="col">Status</th><th scope="col">Scope and source</th><th scope="col">Observed (UTC)</th></tr></thead>
+      <tbody data-observatory-measurement-rows="{{ section }}">{% for row in rows %}
+        <tr {{ row_attrs(row, section) }}><th scope="row">{{ row.label }}</th><td>{{ reading(row.value, row.unit, 'value', true) }}</td>
+          <td>{{ state(row, true) }}</td><td>{{ scope(row) }}{% if row.source %}<small>{{ row.source }}</small>{% endif %}</td>
+          <td><span data-observatory-live-field="observed_at">{{ row.observed_at.label if row.observed_at else 'Not supplied' }}</span></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+{% endmacro %}
+
+{% macro current() %}
+    <section id="{{ live_panel.id }}-current" aria-labelledby="{{ live_panel.id }}-current-title" tabindex="-1">
+      <h3 id="{{ live_panel.id }}-current-title">Current activity</h3>
+      <p>Readings describe the observed gateway activity, not a provider allowance.</p>
+      {% if live_gauges | default(none) %}
+        {% include 'partials/observatory_live_gauges.html' %}
+      {% elif live_panel.gauges or live_panel.rates %}
+        <dl class="ob-source-facts">
+          {% for section, rows in [('gauges', live_panel.gauges), ('rates', live_panel.rates)] %}
+            {% for row in rows %}
+            <div {{ row_attrs(row, section) }}><dt>{{ row.label }}</dt><dd>{{ reading(row.value, row.unit, 'value', true) }}<small>{{ state(row, true) }} · {{ scope(row) }}</small></dd></div>
+            {% endfor %}
+          {% endfor %}
+        </dl>
+      {% else %}<p>No current readings were supplied.</p>{% endif %}
+      {% if live_latency | default(none) %}
+        {% include 'partials/observatory_live_latency.html' %}
+      {% else %}<p>Live latency distribution unavailable in this view.</p>{% endif %}
+    </section>
+{% endmacro %}
+
+{% macro subscriptions() %}
+    <section id="{{ live_panel.id }}-subscriptions" aria-labelledby="{{ live_panel.id }}-subscriptions-title">
+      <h3 id="{{ live_panel.id }}-subscriptions-title">Subscription capacity</h3>
+      <p>Each account and window is separate. A reset time does not report new allowance.</p>
+      {% if subscription_cards | default(none) %}
+        {% include 'partials/observatory_live_subscriptions.html' %}
+      {% elif live_panel.subscriptions %}
+        <dl class="ob-source-facts">
+          {% for row in live_panel.subscriptions %}
+            {% set label_id = live_panel.id ~ '-subscription-' ~ loop.index %}
+            <div {{ row_attrs(row, 'subscriptions') }}>
+              <dt id="{{ label_id }}">{{ row.label }} · {{ scope(row) }}</dt>
+              <dd>
+                {% if row.percent is not none %}
+                {% if row.status == 'measured' %}<meter min="0" max="100" value="{{ row.percent }}" aria-labelledby="{{ label_id }}"></meter>{% endif %}
+                {{ reading(row.percent, '% used', 'used_percent', true) }}
+                {% else %}Used: {{ reading(row.used, row.unit, 'used', true) }}{% endif %}
+                <small>{{ state(row, true) }} · Observed {{ observed(row.observed_at) }}</small>
+                <small>Recorded reset: {{ observed(row.reset) }}{% if row.countdown %} · <span data-observatory-reset-at="{{ row.reset.epoch }}">{{ row.countdown }}</span>{% endif %}</small>
+              </dd>
+            </div>
+          {% endfor %}
+        </dl>
+      {% else %}<p>No subscription observations were supplied.</p>{% endif %}
+    </section>
+{% endmacro %}
+
+{% if live_panel is defined and live_panel is not none %}
+<section class="ob-viz ob-live-panel" id="{{ live_panel.id }}" aria-labelledby="{{ live_panel.id }}-title"{% if live_panel.available and live_endpoint | default(none) == '/ui/observatory/live' %} data-observatory-live-mode="live" data-observatory-live-endpoint="{{ live_endpoint }}"{% endif %}>
+  <header>
+    <p class="ob-eyebrow">Live process and subscription readings</p>
+    <h2 class="ob-viz__title" id="{{ live_panel.id }}-title">Usage now</h2>
+    {% if live_panel.available %}
+    <p class="ob-viz__meta">Payload observed <span data-observatory-envelope-observed>{{ live_panel.observed_at.label if live_panel.observed_at else 'Not supplied' }}</span>. Each reading keeps its own clock and scope.</p>
+    <p><span data-observatory-live-status role="status">Showing server snapshot</span> <button type="button" data-observatory-resume-live hidden>Resume live charts</button> · <a href="#{{ live_panel.id }}-exact">Inspect exact live values</a></p>
+    {% else %}<p>Live observations unavailable. No supported live payload was supplied.</p>{% endif %}
+  </header>
+  {% if live_panel.available %}
+    {% if live_snapshot | default(false) %}<script type="application/json" data-observatory-initial-snapshot>{{ live_snapshot | tojson }}</script>{% endif %}
+    {% if live_panel.subscription_first %}{{ subscriptions() }}{{ current() }}
+    {% else %}{{ current() }}{{ subscriptions() }}{% endif %}
+
+    <section id="{{ live_panel.id }}-cache" aria-labelledby="{{ live_panel.id }}-cache-title">
+      <h3 id="{{ live_panel.id }}-cache-title">Prompt-cache usage</h3>
+      <p>Observed token accounting, not provider cache occupancy, request hits or expiry.</p>
+      {% if live_panel.cache %}
+      {{ measure_table(live_panel.cache, 'cache', 'Exact prompt-cache measurements', live_panel.id ~ '-cache-table') }}
+      {% else %}<p>No prompt-cache measurements were supplied.</p>{% endif %}
+      <h4>Data-cache and source freshness</h4>
+      <dl class="ob-source-facts" data-observatory-freshness-list>
+        {% for source in live_panel.freshness %}
+        <div data-observatory-freshness="{{ source.source }}"><dt>{{ source.label or source.source }}{% if live_snapshot is not defined and source.label %} · {{ source.source }}{% endif %}</dt><dd>
+          <span data-observatory-freshness-status>{{ source.status | capitalize }}</span> · <span data-observatory-freshness-reason>{{ source.reason or '' }}</span>
+          <small>Source as of <span data-observatory-freshness-observed>{{ source.as_of.label if source.as_of else source.observed_at.label if source.observed_at else 'Not supplied' }}</span></small>
+          {% if source.age_s is not none %}<small>Source age: <span data-observatory-freshness-age>{{ source.age_s }}</span> s at snapshot</small>{% endif %}
+          {% for label, value in source.policy %}<small>{{ label }}: {{ value }} s</small>{% endfor %}
+        </dd></div>
+        {% endfor %}
+      </dl>
+      {% if not live_panel.freshness %}<p data-observatory-empty-state="freshness">No source freshness data was supplied.</p>{% endif %}
+    </section>
+
+    <section id="{{ live_panel.id }}-history" aria-labelledby="{{ live_panel.id }}-history-title" tabindex="-1">
+      <h3 id="{{ live_panel.id }}-history-title">Live history</h3>
+      <p>Retained process observations only, separate from historical usage aggregates.</p>
+      {% if live_timeline | default(none) %}
+        {% include 'partials/observatory_live_timeline.html' %}
+      {% elif live_panel.history %}
+        <p><a href="#{{ live_panel.id }}-history-exact">Inspect exact live history</a></p>
+      {% else %}<p>No process time series were supplied.</p>{% endif %}
+    </section>
+
+    <section class="ob-viz" id="{{ live_panel.id }}-exact" aria-labelledby="{{ live_panel.id }}-exact-title" tabindex="-1">
+      <h3 id="{{ live_panel.id }}-exact-title">Exact live values</h3>
+      <p>Displayed snapshot values by source. Unknown does not mean zero.</p>
+      {% for section, rows, caption in [('gauges', live_panel.gauges, 'Activity gauges'), ('rates', live_panel.rates, 'Activity rates'), ('health', live_panel.health, 'Process health')] %}
+        {% if rows %}{{ measure_table(rows, section, caption, live_panel.id ~ '-' ~ section ~ '-table') }}{% endif %}
+      {% endfor %}
+      {% if not (live_panel.gauges or live_panel.rates or live_panel.health) %}<p>No numeric activity or health observations were supplied.</p>{% endif %}
+      <div class="ob-table-scroll" role="region" aria-labelledby="{{ live_panel.id }}-subscription-table" tabindex="0" data-observatory-subscription-table{% if not live_panel.subscriptions %} hidden{% endif %}>
+        <table class="ob-table">
+          <caption id="{{ live_panel.id }}-subscription-table">Exact subscription observations</caption>
+          <thead><tr><th scope="col">Window</th><th scope="col">Used</th><th scope="col">Limit</th><th scope="col">Remaining</th><th scope="col">Used %</th><th scope="col">Status</th><th scope="col">Observed (UTC)</th><th scope="col">Recorded reset (UTC)</th></tr></thead>
+          <tbody data-observatory-subscription-rows>{% for row in live_panel.subscriptions %}
+            <tr {{ row_attrs(row, 'subscriptions') }}><th scope="row"><span data-observatory-live-field="label">{{ row.label }}</span><small data-observatory-subscription-scope>{{ scope(row) }}{% if row.source %} · {{ row.source }}{% endif %}</small></th>
+              <td>{{ reading(row.used, row.unit, 'used', true) }}</td><td>{{ reading(row.limit, row.unit, 'limit', true) }}</td>
+              <td>{{ reading(row.remaining, row.unit, 'remaining', true) }}</td><td>{{ reading(row.percent, '%', 'used_percent', true) }}</td>
+              <td>{{ state(row, true) }}</td><td><span data-observatory-live-field="observed_at">{{ row.observed_at.label if row.observed_at else 'Not supplied' }}</span></td><td><span data-observatory-live-field="reset_at">{{ row.reset.label if row.reset else 'Not supplied' }}</span></td></tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+      {% if live_panel.cache %}<p><a href="#{{ live_panel.id }}-cache-table">Inspect exact prompt-cache values</a></p>{% endif %}
+      {% if live_latency | default(none) %}<p><a href="#{{ live_panel.id }}-current">Inspect live latency and exact buckets</a></p>{% endif %}
+      {% if live_timeline | default(none) %}<p><a href="#{{ live_panel.id }}-history">Inspect charts and exact live history</a></p>
+      {% elif live_panel.history %}
+      <div id="{{ live_panel.id }}-history-exact" tabindex="-1">
+        {% for series in live_panel.history %}
+          {% set table_id = live_panel.id ~ '-series-' ~ loop.index %}
+          <div class="ob-table-scroll" role="region" aria-labelledby="{{ table_id }}" tabindex="0">
+            <table class="ob-table">
+              <caption id="{{ table_id }}">{{ series.label }} · {{ scope(series) }}{% if series.source %} · {{ series.source }}{% endif %}</caption>
+              <thead><tr><th scope="col">Observed (UTC)</th><th scope="col">Exact value</th><th scope="col">Status</th></tr></thead>
+              <tbody>{% for point in series.points %}
+                <tr><th scope="row">{{ observed(point.observed_at) }}</th><td>{{ value_with_unit(point.value, series.unit) }}</td><td>{{ state(point) }}</td></tr>
+              {% else %}<tr><td colspan="3">No observations in this series.</td></tr>{% endfor %}</tbody>
+            </table>
+          </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+  {% endif %}
+</section>
+{% endif %}
+{% endautoescape %}

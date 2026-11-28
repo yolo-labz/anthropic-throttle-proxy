@@ -1,0 +1,65 @@
+{# Supported internal owner context: build_live_latency_view(envelope.latency). #}
+{% autoescape true %}
+<section class="ob-viz ob-viz--latency" data-observatory-chart-container="latency">
+  <h2 class="ob-viz__title">Live forwarded request latency</h2>
+  <p class="ob-viz__meta">Wall-clock duration without queue wait. Counts are from the observed local proxy, separated by its reported model label.</p>
+  {% for group in live_latency.groups %}
+  {% set delta = group.status == 'measured' and group.interval.status == 'measured' %}
+  <article aria-labelledby="{{ group.id }}-title" data-observatory-live-chart="latency" data-observatory-live-section="latency" data-observatory-live-key="{{ group.key }}" data-observatory-live-source="{{ group.source_key }}">
+    <h3 id="{{ group.id }}-title">{{ group.model if group.model else 'Request duration histogram' }}</h3>
+    <p class="ob-viz__meta">Observed <time data-observatory-chart-observed{% if group.observed_at %} datetime="{{ group.observed_at }}"{% endif %}>{{ group.observed_at or 'Unavailable' }}</time> (UTC).</p>
+    <p class="ob-viz__meta" data-observatory-chart-process>{% if group.process_started_at_seconds %}Process start: {{ group.process_started_at_seconds }} Unix seconds.{% else %}Process start unavailable.{% endif %}</p>
+    <p class="ob-viz__note" data-observatory-chart-status>{{ group.status | capitalize }}{% if group.reason %} — {{ group.reason }}{% endif %}</p>
+    <p class="ob-viz__meta" data-observatory-chart-cumulative>{% if group.count is not none %}Cumulative: {{ group.count }} observations; total duration {{ group.sum_seconds }} s.
+      {% if group.mean_seconds is not none %}Mean from sum ÷ count: {{ group.mean_seconds }} s (rounded if needed).
+      {% else %}No mean: the measured observation count is zero.{% endif %}{% else %}Cumulative latency unavailable.{% endif %}</p>
+    <p class="ob-viz__meta" data-observatory-chart-interval>{% if delta %}Between scrapes {{ group.interval.start_utc }} and {{ group.interval.end_utc }} (UTC): {{ group.interval.count }} observations.
+      {% if group.interval.mean_seconds is not none %}Mean from interval sum ÷ count: {{ group.interval.mean_seconds }} s (rounded if needed).{% else %}No interval mean: the measured observation count is zero.{% endif %}
+      {% else %}Interval unavailable — {{ group.interval.reason }} Showing cumulative buckets from the observed scrape only.{% endif %}</p>
+    <p class="ob-viz__meta" data-observatory-chart-quantiles>{% if delta and group.interval.quantiles %}Bucket-upper-bound estimates, not exact percentiles:
+      {% for quantile in group.interval.quantiles %}{{ 'p50' if quantile.quantile == '0.5' else 'p95' }} estimate: {% if quantile.estimate_seconds is not none %}{{ quantile.estimate_seconds }} s{% else %}Unavailable — {{ quantile.reason }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
+      {% else %}Bucket-upper-bound estimates unavailable for this interval.{% endif %}</p>
+    <figure aria-labelledby="{{ group.id }}-distribution">
+      <figcaption class="ob-viz__title" id="{{ group.id }}-distribution">Observations by disjoint duration bucket</figcaption>
+      <p class="ob-viz__meta" data-observatory-chart-scale>{{ 'Between-scrape' if delta else 'Cumulative' }}: 0 to {{ group.maximum }} observations. Bucket ranges are categories, not continuous widths.</p>
+      <div class="ob-viz__scroller" tabindex="0" role="region" aria-label="Duration bucket chart">
+        <svg viewBox="0 0 664 160" width="100%" height="160" role="img" aria-labelledby="{{ group.id }}-distribution" data-observatory-chart-plot>
+          <path d="M 32 18 V 108 H 632" fill="none" stroke="currentColor" class="ob-viz__axis" />
+          <g data-observatory-chart-marks>
+          {% for bin in group.bins if group.status == 'measured' %}
+            {% set count = (bin.delta if delta else bin.count) | int %}
+            {% set height = 90 * count / group.maximum if group.maximum else 0 %}
+            <a data-observatory-chart-id="{{ bin.bound }}" href="#{{ group.id }}-bin-{{ loop.index0 }}" tabindex="0" aria-label="{{ bin.label }}: {{ count }} observations">
+              <rect x="{{ 32 + loop.index0 * 600 / group.bins | length }}" y="{{ 108 - height }}" width="{{ 600 / group.bins | length - 2 }}" height="{{ height }}" fill="currentColor"><title>{{ bin.label }}</title></rect>
+            </a>
+          {% endfor %}
+          </g>
+        </svg>
+      </div>
+      <a class="ob-viz__inspect" href="#{{ group.id }}-exact">Skip to exact bucket values</a>
+    </figure>
+    <div class="ob-viz__scroller" role="region" aria-label="Exact latency buckets" tabindex="0" style="overflow-x: auto">
+      <table class="ob-viz__table" id="{{ group.id }}-exact" tabindex="-1">
+        <caption>Exact duration buckets and observation counts</caption>
+        <thead><tr>
+          <th scope="col">Duration range</th>
+          <th scope="col">Cumulative through upper bound</th>
+          <th scope="col">In range, cumulative</th>
+          <th scope="col">In range, between scrapes</th>
+        </tr></thead>
+        <tbody data-observatory-chart-rows>
+          {% for bin in group.bins %}
+          <tr data-observatory-chart-id="{{ bin.bound }}" id="{{ group.id }}-bin-{{ loop.index0 }}" tabindex="-1">
+            <th scope="row">{{ bin.label }}</th><td>{{ bin.cumulative }}</td><td>{{ bin.count }}</td>
+            <td>{{ bin.delta if delta else 'Unavailable' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+  {% else %}
+  <p class="ob-viz__note" data-observatory-empty-state="latency">Unavailable — no live latency observation supplied.</p>
+  {% endfor %}
+</section>
+{% endautoescape %}

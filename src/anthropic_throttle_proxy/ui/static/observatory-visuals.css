@@ -249,3 +249,40 @@
     scroll-behavior: auto;
   }
 }
+
+/* Live usage keeps provider windows distinct from process activity. */
+.ob-live-panel { margin-block: 1.5rem 2.5rem; padding: clamp(1rem,2.2vw,2rem); border: 1px solid var(--ctp-surface1); border-radius: 1.1rem; background: var(--ctp-mantle); }
+.ob-live-panel > section { margin-block: 1.75rem; }
+.ob-live-card-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap: 1rem; }
+.ob-live-card { min-width: 0; padding: 1.25rem; border: 1px solid var(--ctp-surface1); border-radius: .9rem; background: var(--ctp-base); overflow-wrap: anywhere; }
+.ob-live-card-head { display: flex; align-items: start; justify-content: space-between; gap: .75rem; }
+.ob-live-card-head h5 { margin: .35rem 0; font-size: 1.3rem; letter-spacing: -.025em; }
+.ob-live-pill { flex: none; padding: .2rem .5rem; border-radius: 1rem; border: 1px solid var(--ctp-surface2); color: var(--ctp-subtext1); font-size: .72rem; text-transform: uppercase; }
+.ob-live-window { color: var(--ctp-subtext0); font-size: .82rem; margin: .5rem 0 1rem; }
+.ob-live-dial-row { display: grid; grid-template-columns: 120px minmax(0,1fr); gap: 1.1rem; align-items: center; }
+.ob-live-dial { width: 120px; height: 120px; position: relative; color: var(--ctp-teal); }
+.ob-live-dial svg { display: block; width: 120px; height: 120px; }
+.ob-live-dial-track { stroke: var(--ctp-surface1); }
+.ob-live-dial-value { position: absolute; inset: 0; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--ctp-text); font-size: 1.9rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ob-live-dial-value small { font-size: .65rem; font-weight: 400; text-transform: uppercase; letter-spacing: .09em; color: var(--ctp-subtext0); }
+.ob-live-card-facts { display: grid; gap: .8rem; margin: 0; }
+.ob-live-card-facts dt { font-size: .72rem; color: var(--ctp-subtext0); }
+.ob-live-card-facts dd { margin: .2rem 0 0; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.ob-live-card-facts small { display: block; margin-top: .25rem; color: var(--ctp-subtext0); }
+.ob-live-card-note:empty { display: none; }
+.ob-live-card-note, .ob-live-eligibility { font-size: .75rem; line-height: 1.55; color: var(--ctp-subtext0); }
+.ob-live-card-exact { margin-top: 1rem; border-top: 1px solid var(--ctp-surface1); padding-top: .7rem; font-size: .78rem; overflow-x: auto; }
+.ob-live-card-exact summary { cursor: pointer; color: var(--ctp-blue); }
+.ob-live-card-exact table { width: 100%; margin-block: 1rem; font-variant-numeric: tabular-nums; }
+.ob-live-panel [data-observatory-live-state="stale"] .ob-live-pill { color: var(--ctp-yellow); }
+.ob-live-panel [data-observatory-live-state="unknown"] .ob-live-dial { color: var(--ctp-overlay0); }
+.ob-live-panel [data-observatory-live-chart="history"] [data-observatory-chart-plot],
+.ob-live-panel [data-observatory-live-chart="latency"] [data-observatory-chart-plot] { width: 100%; min-width: 510px; color: var(--ctp-teal); }
+.ob-live-panel [data-observatory-chart-marks] { color: var(--ctp-teal); }
+.ob-live-panel [data-observatory-chart-gaps] { color: var(--ctp-overlay1); }
+.ob-live-dynamic-dial { width: 120px; height: 120px; }
+@media (max-width: 380px) {
+  .ob-live-card { padding: 1rem; }
+  .ob-live-dial-row { grid-template-columns: 104px minmax(0,1fr); gap: .7rem; }
+  .ob-live-dial { transform: scale(.86); transform-origin: center left; }
+}

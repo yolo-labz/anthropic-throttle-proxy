@@ -335,9 +335,15 @@ async def index(request: web.Request) -> web.Response:
         ) from None
     except ValueError as exc:
         raise web.HTTPBadRequest(text=str(exc), headers={"Cache-Control": "no-store"}) from None
+    from .observatory_live import live_panel_context
     from .routes import _ASSET_V, _OBSERVATORY_RENDER
 
     binding = context.pop(SUMMARY_SELECTION_KEY, None)
+    live_context = (
+        await live_panel_context(request, binding.summary if binding is not None else None)
+        if request.method == "GET" and frozen_sha256 is None
+        else {}
+    )
     render_components = request.app.get(_OBSERVATORY_RENDER)
     components = render_components(context, binding) if render_components is not None else {}
     response = aiohttp_jinja2.render_template(
@@ -350,6 +356,7 @@ async def index(request: web.Request) -> web.Response:
             "columns": COLUMNS,
             "asset_v": _ASSET_V,
             "components": components,
+            **live_context,
             **({"coherent_section_ids": components["coherent_section_ids"]} if components else {}),
         },
     )
@@ -359,5 +366,12 @@ async def index(request: web.Request) -> web.Response:
 
 def attach_observatory(app: web.Application) -> None:
     from .auth import guard
+    from .observatory_live import LIVE_INPUTS, LIVE_PATH, LIVE_VALIDATOR, LiveCollector, live_json
+    from .observatory_live_validation import validate_live_envelope
 
+    if LIVE_INPUTS not in app:
+        app[LIVE_INPUTS] = LiveCollector()
+        app.setdefault(LIVE_VALIDATOR, validate_live_envelope)
     app.router.add_get("/ui/observatory", guard(index))
+    # Reserve every method before the proxy catch-all; this path never reaches upstream.
+    app.router.add_route("*", LIVE_PATH, guard(live_json))
