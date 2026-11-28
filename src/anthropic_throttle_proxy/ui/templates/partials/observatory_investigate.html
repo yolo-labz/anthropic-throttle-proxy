@@ -19,23 +19,65 @@
 {% endif %}
 {%- endmacro %}
 {% macro unavailable(panel) -%}
-<p>Unavailable ({{ panel.status | e }}): {{ panel.reason.message | e }}</p>
+<p class="ob-viz__note ob-viz--unknown">Unavailable ({{ panel.status | e }}): {{ panel.reason.message | e }}</p>
 {%- endmacro %}
-{% macro series(panel) -%}
+{% macro plot(track, axes, variant, label, coverage_state, unit=none) -%}
+<figure class="{{ variant | e }}">
+  <figcaption class="ob-viz__title">{{ label | e }}</figcaption>
+  {% if unit and track.peak is not none %}
+  <p class="ob-viz__meta">{% if track.peak == 0 %}All supplied values are zero{% else %}Series scale: 0 to {{ track.peak_label | e }}{% endif %} {{ unit | e }}. Coverage: {{ coverage_state | e }}.</p>
+  {% elif variant == 'ob-viz--record' %}
+  <p class="ob-viz__meta">Record positions in UTC; vertical placement does not encode magnitude.</p>
+  {% endif %}
+  <div class="ob-viz__scroller" role="region" tabindex="0" aria-label="{{ label | e }} plot">
+    <svg class="ob-viz__plot" viewBox="0 0 {{ axes.width }} {{ axes.height }}" width="100%" height="{{ axes.height }}" role="group" aria-labelledby="{{ track.id | e }}-title" aria-describedby="{{ track.id | e }}-desc">
+      <title id="{{ track.id | e }}-title">{{ label | e }}</title>
+      <desc id="{{ track.id | e }}-desc">UTC interval includes the start but not the end. Individual marks link to exact data. No observations are interpolated.</desc>
+      {% for gap in track.gaps %}
+      {% if gap.width > 0 %}
+      <rect class="ob-viz--gap" x="{{ gap.x }}" y="{{ axes.y0 }}" width="{{ gap.width }}" height="{{ axes.y1 - axes.y0 }}" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-dasharray="4 3"><title>Attested coverage gap</title></rect>
+      {% else %}
+      <line class="ob-viz--gap" x1="{{ gap.x }}" x2="{{ gap.x }}" y1="{{ axes.y0 }}" y2="{{ axes.y1 }}" stroke="currentColor" stroke-dasharray="4 3"><title>Attested coverage gap</title></line>
+      {% endif %}
+      {% endfor %}
+      <path class="ob-viz__axis" d="M {{ axes.x0 }} {{ axes.y1 }} H {{ axes.x1 }} M {{ axes.x0 }} {{ axes.y1 }} v 5 M {{ axes.x1 }} {{ axes.y1 }} v 5" fill="none" stroke="currentColor" />
+      <text class="ob-viz__label" x="{{ axes.x0 }}" y="{{ axes.y1 + 21 }}" fill="currentColor">{{ axes.start_label | e }}</text>
+      <text class="ob-viz__label" x="{{ axes.x1 }}" y="{{ axes.y1 + 21 }}" text-anchor="end" fill="currentColor">{{ axes.end_label | e }}</text>
+      {% if track.peak is not none %}
+      <line class="ob-viz__axis" x1="{{ axes.x0 }}" x2="{{ axes.x0 }}" y1="{{ axes.y0 }}" y2="{{ axes.y1 }}" stroke="currentColor" />
+      <text class="ob-viz__label" x="{{ axes.x0 - 5 }}" y="{{ axes.y1 }}" text-anchor="end" fill="currentColor">0</text>
+      {% if track.peak != 0 %}<text class="ob-viz__label" x="{{ axes.x0 - 5 }}" y="{{ axes.y0 }}" text-anchor="end" fill="currentColor">{{ track.peak_label | e }}</text>{% endif %}
+      {% endif %}
+      {% for mark in track.marks %}
+      <a class="ob-viz__inspect" href="#{{ mark.target | e }}" tabindex="0" aria-label="Inspect {{ mark.label | e }}">
+        <circle class="ob-viz__mark {{ variant | e }}{% if mark.zero %} ob-viz--zero{% endif %}{% if coverage_state in ('partial', 'sampled') %} ob-viz--partial{% endif %}" cx="{{ mark.x }}" cy="{{ mark.y }}" r="4" fill="{% if mark.zero %}none{% else %}currentColor{% endif %}" stroke="currentColor"><title>{{ mark.label | e }}</title></circle>
+      </a>
+      {% endfor %}
+    </svg>
+  </div>
+  {% if track.gaps %}
+  <ul class="ob-viz__legend"><li><span class="ob-viz__swatch ob-viz--gap" aria-hidden="true"></span>Attested gap; exact boundaries shown in the coverage notes.</li></ul>
+  {% endif %}
+</figure>
+{%- endmacro %}
+{% macro series(panel, track=none, axes=none, variant="ob-viz--selected") -%}
   {% set evidence = panel.evidence %}
   {% if evidence.scope and evidence.measure and evidence.unit %}
   <p>{{ evidence.scope.population | e }}: {{ evidence.measure | e }} ({{ evidence.unit | e }}).</p>
   {% endif %}
   {{ coverage(panel) }}
+  {% if track %}
+  {{ plot(track, axes, variant, evidence.scope.population ~ ': ' ~ evidence.measure ~ ' (' ~ evidence.unit ~ ')', evidence.coverage.state, evidence.unit) }}
+  {% endif %}
   {% if panel.status != 'observed' %}
   {{ unavailable(panel) }}
   {% elif panel.rows %}
-  <table>
+  <table class="ob-viz__table">
     <caption>{{ evidence.scope.population | e }}: {{ evidence.measure | e }} ({{ evidence.unit | e }})</caption>
     <thead><tr><th scope="col">Observed at (UTC)</th><th scope="col">Measured value</th></tr></thead>
     <tbody>
       {% for point in panel.rows %}
-      <tr><td>{{ utc(point.observed_at) }}</td><td>{{ point.value | e }}</td></tr>
+      <tr{% if track %} id="{{ track.marks[loop.index0].target | e }}" tabindex="-1"{% endif %}><td>{{ utc(point.observed_at) }}</td><td>{{ point.value | e }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -43,22 +85,36 @@
   <p>No measured points were supplied. This is not a zero.</p>
   {% endif %}
 {%- endmacro %}
-<section aria-label="Time investigation">
-  <h2>Time investigation</h2>
+<section class="ob-viz ob-viz--timeline" aria-label="Time investigation">
+  <h2 class="ob-viz__title">Time investigation</h2>
   {% if investigate.selection_kind == 'w17_summary' %}
   <p>Summary only. A loaded summary does not select or authorize a time interval.</p>
   {% else %}
-  <p>Selected UTC interval: {{ utc(investigate.window.start) }} to before {{ utc(investigate.window.end) }}.</p>
+  <p class="ob-viz__meta">Selected UTC interval: {{ utc(investigate.window.start) }} to before {{ utc(investigate.window.end) }}.</p>
+  {% set charts = timeline_geometry | default(none) %}
+  {% if charts and charts.reason %}
+  <p class="ob-viz__note">{{ charts.reason | e }}</p>
+  {% elif charts is none %}
+  <p class="ob-viz__note">Timeline geometry unavailable; see the exact data below.</p>
+  {% elif charts.axes %}
+  <p class="ob-viz__note">Marks show supplied observations and exact records only. No values are interpolated.</p>
+  {% endif %}
   <section aria-label="Selected scope">
     <h3>Selected scope</h3>
-    {% for panel in investigate.selected %}{{ series(panel) }}{% endfor %}
+    {% for panel in investigate.selected %}
+    {% if charts and charts.axes %}{{ series(panel, charts.selected[loop.index0], charts.axes) }}
+    {% else %}{{ series(panel) }}{% endif %}
+    {% endfor %}
     {% if not investigate.selected %}<p>No matching series supplied for this scope.</p>{% endif %}
   </section>
   {% if investigate.independent %}
   <section aria-label="Independent global observations">
     <h3>Independent global observations</h3>
     <p>These observations are not filtered by the selection. They do not contribute to the selected scope.</p>
-    {% for panel in investigate.independent %}{{ series(panel) }}{% endfor %}
+    {% for panel in investigate.independent %}
+    {% if charts and charts.axes %}{{ series(panel, charts.independent[loop.index0], charts.axes, 'ob-viz--independent') }}
+    {% else %}{{ series(panel) }}{% endif %}
+    {% endfor %}
   </section>
   {% endif %}
   {% for panel in investigate.unavailable %}{{ series(panel) }}{% endfor %}
@@ -69,15 +125,18 @@
     <p>Exact records unavailable: no subset was supplied.</p>
     {% else %}
     {{ coverage(records) }}
+    {% if charts and charts.records %}
+    {{ plot(charts.records, charts.axes, 'ob-viz--record', 'Exact record positions', records.evidence.coverage.state) }}
+    {% endif %}
     {% if records.status != 'observed' %}
     {{ unavailable(records) }}
     {% elif records.rows %}
-    <table>
+    <table class="ob-viz__table">
       <caption>Exact records in the supplied subset</caption>
       <thead><tr><th scope="col">Observed at (UTC)</th><th scope="col">Record kind</th></tr></thead>
       <tbody>
         {% for record in records.rows %}
-        <tr><td>{{ utc(record.observed_at) }}</td><td>{{ record.kind | e }}</td></tr>
+        <tr{% if charts and charts.records %} id="{{ charts.records.marks[loop.index0].target | e }}" tabindex="-1"{% endif %}><td>{{ utc(record.observed_at) }}</td><td>{{ record.kind | e }}</td></tr>
         {% endfor %}
       </tbody>
     </table>

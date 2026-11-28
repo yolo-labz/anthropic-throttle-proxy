@@ -1,0 +1,251 @@
+/* Presentation only. The partial owns geometry, exact values and state labels. */
+.ob-viz {
+  --ob-viz-ink: var(--ctp-teal);
+  --ob-viz-on-ink: var(--ctp-crust);
+  min-inline-size: 0;
+  margin: 1.25rem 0;
+  color: var(--ctp-text);
+  font-family: var(--sans);
+  overflow-wrap: anywhere;
+}
+
+.ob-viz .ob-viz__title {
+  margin-block: 0 .375rem;
+  color: var(--ctp-text);
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.ob-viz :is(.ob-viz__meta, .ob-viz__note) {
+  max-inline-size: 70ch;
+  margin-block: .375rem .75rem;
+  color: var(--ctp-subtext1);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.ob-viz .ob-viz__note {
+  padding-inline-start: .75rem;
+  border-inline-start: 1px solid var(--ctp-overlay1);
+}
+
+.ob-viz .ob-viz__note:is(.ob-viz--partial, .ob-viz--unknown, .ob-viz--gap) {
+  border-inline-start-style: dashed;
+}
+
+.ob-viz .ob-viz__scroller {
+  max-inline-size: 100%;
+  overflow: auto;
+  padding: .25rem;
+  border: 1px solid var(--ctp-surface1);
+  background: var(--ctp-base);
+  scrollbar-color: var(--ctp-overlay0) var(--ctp-base);
+}
+
+.ob-viz--flow { --ob-viz-plot-min: 36rem; }
+.ob-viz--timeline { --ob-viz-plot-min: 40rem; }
+.ob-viz--compare { --ob-viz-plot-min: 36rem; }
+.ob-viz--latency { --ob-viz-plot-min: 34rem; }
+
+.ob-viz svg.ob-viz__plot {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  background: var(--ctp-base);
+}
+
+.ob-viz .ob-viz__scroller :is(svg.ob-viz__plot, table.ob-viz__plot) {
+  min-inline-size: var(--ob-viz-plot-min, 34rem);
+}
+
+.ob-viz .ob-viz__axis {
+  color: var(--ctp-subtext0);
+}
+
+.ob-viz svg :is(line, path).ob-viz__axis {
+  stroke: var(--ctp-overlay1);
+  vector-effect: non-scaling-stroke;
+}
+
+.ob-viz svg text:is(.ob-viz__axis, .ob-viz__label) {
+  fill: currentColor;
+  font: .875rem var(--mono);
+}
+
+.ob-viz .ob-viz__label {
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-viz .ob-viz__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem 1rem;
+  margin-block: .75rem;
+  padding: 0;
+  list-style-type: none;
+  color: var(--ctp-subtext1);
+  font-size: .875rem;
+}
+
+.ob-viz .ob-viz__swatch {
+  display: inline-block;
+  inline-size: .875rem;
+  block-size: .75rem;
+  margin-inline-end: .3rem;
+  border: 1px solid var(--ctp-overlay1);
+  background: var(--ob-viz-ink);
+  vertical-align: -.05em;
+}
+
+.ob-viz :is(table.ob-viz__plot, .ob-viz__table) {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-viz .ob-viz__table caption {
+  padding-block: .375rem;
+  color: var(--ctp-subtext1);
+  text-align: start;
+}
+
+.ob-viz :is(table.ob-viz__plot, .ob-viz__table) :is(th, td) {
+  padding: .45rem .625rem;
+  border: 1px solid var(--ctp-surface0);
+  text-align: start;
+  vertical-align: top;
+}
+
+.ob-viz :is(table.ob-viz__plot, .ob-viz__table) th {
+  background: var(--ctp-base);
+}
+
+.ob-viz--latency table.ob-viz__plot :is(td.ob-viz__mark, th:not(:first-child)) {
+  min-inline-size: 4rem;
+  text-align: center;
+}
+
+.ob-viz .ob-viz--unallocated,
+.ob-viz .ob-viz--record { --ob-viz-ink: var(--ctp-peach); }
+.ob-viz .ob-viz--baseline { --ob-viz-ink: var(--ctp-blue); }
+.ob-viz .ob-viz--independent { --ob-viz-ink: var(--ctp-mauve); }
+.ob-viz :is(.ob-viz--allocated, .ob-viz--current, .ob-viz--selected) { --ob-viz-ink: var(--ctp-teal); }
+
+/* Dark-to-light positive bins; numeric values and the shared scale remain in the SSR. */
+.ob-viz .ob-viz--level-0 {
+  --ob-viz-ink: var(--ctp-base);
+  --ob-viz-on-ink: var(--ctp-subtext1);
+}
+.ob-viz .ob-viz--level-1 {
+  --ob-viz-ink: color-mix(in srgb, var(--ctp-teal) 16%, var(--ctp-base));
+  --ob-viz-on-ink: var(--ctp-text);
+}
+.ob-viz .ob-viz--level-2 {
+  --ob-viz-ink: color-mix(in srgb, var(--ctp-teal) 28%, var(--ctp-base));
+  --ob-viz-on-ink: var(--ctp-text);
+}
+.ob-viz .ob-viz--level-3 { --ob-viz-ink: color-mix(in srgb, var(--ctp-teal) 55%, var(--ctp-base)); }
+.ob-viz .ob-viz--level-4 { --ob-viz-ink: color-mix(in srgb, var(--ctp-teal) 82%, var(--ctp-base)); }
+
+/* The matrix state labels sit on the shared dark zero/availability paints. */
+.ob-viz--latency svg .ob-viz__inspect > rect:is(.ob-viz--zero, .ob-viz--unknown, .ob-viz--gap) + text {
+  fill: var(--ctp-text);
+}
+
+/* Match the SVG palette instead of the partial's inline standalone fallback. */
+.ob-viz--latency .ob-viz__swatch {
+  background-color: var(--ob-viz-ink) !important;
+}
+
+.ob-viz .ob-viz__mark:not(svg *) {
+  background: var(--ob-viz-ink);
+  color: var(--ob-viz-on-ink);
+}
+
+.ob-viz svg .ob-viz__mark:not(:is([fill="none"], line, polyline)) {
+  fill: var(--ob-viz-ink);
+}
+
+.ob-viz svg .ob-viz__mark {
+  vector-effect: non-scaling-stroke;
+}
+
+.ob-viz svg .ob-viz__mark:is([fill="none"], line, polyline) {
+  stroke: var(--ob-viz-ink);
+}
+
+.ob-viz .ob-viz--zero {
+  --ob-viz-ink: var(--ctp-base);
+  --ob-viz-on-ink: var(--ctp-subtext1);
+}
+
+.ob-viz svg .ob-viz__mark.ob-viz--zero {
+  stroke: var(--ctp-subtext1);
+}
+
+.ob-viz .ob-viz__swatch.ob-viz--zero {
+  border-color: var(--ctp-subtext1);
+}
+
+.ob-viz :is(.ob-viz--unknown, .ob-viz--gap) {
+  --ob-viz-ink: var(--ctp-surface0);
+  --ob-viz-on-ink: var(--ctp-subtext1);
+}
+
+.ob-viz svg :is(.ob-viz--partial, .ob-viz--unknown, .ob-viz--gap):not(text) {
+  stroke: var(--ctp-subtext1);
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.ob-viz :is(td, th, .ob-viz__swatch):is(.ob-viz--partial, .ob-viz--unknown, .ob-viz--gap) {
+  border-color: var(--ctp-overlay1);
+  border-style: dashed;
+}
+
+.ob-viz :is(td, th):is(.ob-viz--unknown, .ob-viz--gap) {
+  background: var(--ob-viz-ink);
+  color: var(--ob-viz-on-ink);
+}
+
+.ob-viz .ob-viz__inspect {
+  color: inherit;
+  text-underline-offset: .2em;
+}
+
+.ob-viz :is(.ob-viz__inspect:hover, .ob-viz__inspect:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  text-decoration: underline;
+}
+
+.ob-viz .ob-viz__scroller:focus-visible,
+.ob-viz .ob-viz__table :target:not(tr) {
+  outline: 2px solid var(--ctp-sky);
+  outline-offset: -2px;
+}
+
+.ob-viz .ob-viz__table tr:target > :is(th, td) {
+  border-block-color: var(--ctp-sky);
+  background: var(--ctp-surface0);
+}
+
+.ob-viz svg :is(.ob-viz__inspect:hover, .ob-viz__inspect:focus-visible) .ob-viz__mark,
+.ob-viz svg .ob-viz__mark:is(.ob-viz__inspect:hover, .ob-viz__inspect:focus-visible) {
+  stroke: var(--ctp-text);
+  stroke-width: 3;
+}
+
+@media (max-width: 36rem) {
+  .ob-viz .ob-viz__legend { gap: .375rem .75rem; }
+  .ob-viz :is(table.ob-viz__plot, .ob-viz__table) :is(th, td) { padding-inline: .5rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-viz,
+  .ob-viz :is(.ob-viz__inspect, .ob-viz__scroller, .ob-viz__mark) {
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
+  }
+}

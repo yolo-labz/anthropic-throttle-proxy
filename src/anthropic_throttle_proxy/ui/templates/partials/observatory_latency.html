@@ -1,4 +1,8 @@
-{# Pure partial: caller supplies a projected LatencyHeatmap, not raw records. #}
+{# Caller supplies the projected LatencyHeatmap and optionally its LatencyGeometry. #}
+{% autoescape true %}
+{% set plot = latency_geometry | default(none) %}
+{% set plot = plot if plot and plot.heatmap is sameas latency_heatmap else none %}
+{% set has_plot = plot and plot.columns %}
 {% set latency_reasons = {
   'histogram_input_not_supplied': 'No histogram was supplied.',
   'unverified_scrape_coverage_or_series': 'Continuous scrape coverage or series identity is unproved.',
@@ -7,12 +11,73 @@
   'histogram_counter_invariant': 'Cumulative buckets or independent totals are inconsistent.',
   'incompatible_scope_or_bucket_schema': 'Window, scope, measure, or bucket boundaries do not match.'
 } %}
-<section>
-  <h2>Forwarded request latency</h2>
-  <p>Wall-clock duration without queue wait. Counts describe change between scrapes, not exact event times. Counts are shown only for windows with complete coverage.</p>
+<section class="ob-viz ob-viz--latency">
+  <h2 class="ob-viz__title">Forwarded request latency</h2>
+  <p class="ob-viz__meta">Wall-clock duration without queue wait. Counts describe change between scrapes, not exact event times. Counts are shown only for fully covered windows from the selected model and scrape series.</p>
+  {% if has_plot %}
+  <figure>
+    <figcaption class="ob-viz__title" id="{{ plot.id_prefix }}-title">Latency distribution by UTC window</figcaption>
+    <p class="ob-viz__note" id="{{ plot.id_prefix }}-note">Columns span elapsed UTC time. Rows are ordered duration buckets, not a continuous duration axis. Color shows exact window counts by range, not a rate or density. Focus a cell and follow its link to the exact table.</p>
+    <a class="ob-viz__inspect" href="#{{ plot.id_prefix }}-table">Skip matrix to exact counts</a>
+    <div class="ob-viz__scroller" role="region" aria-label="Latency color matrix" tabindex="0" style="overflow-x: auto">
+      <svg class="ob-viz__plot" aria-labelledby="{{ plot.id_prefix }}-title" aria-describedby="{{ plot.id_prefix }}-note"
+           viewBox="0 0 {{ plot.svg_width }} {{ plot.plot_bottom + 62 }}" width="{{ plot.svg_width }}" height="{{ plot.plot_bottom + 62 }}">
+        {% for bin in latency_heatmap.bins %}
+        <text class="ob-viz__axis ob-viz__label" x="{{ plot.plot_x - 8 }}" y="{{ plot.plot_y + loop.index0 * plot.bin_height + 16 }}"
+              text-anchor="end" fill="currentColor">
+          {% if bin.lower_seconds is none %}≤ {{ bin.upper_seconds }} s
+          {% elif bin.upper_seconds is none %}&gt; {{ bin.lower_seconds }} s (open-ended)
+          {% else %}({{ bin.lower_seconds }}, {{ bin.upper_seconds }}] s{% endif %}
+        </text>
+        {% endfor %}
+        {% for col in plot.columns %}
+          {% if col.band %}
+        {% set glyph = col.band.label[0] if col.width >= 18 else '' %}
+        <a class="ob-viz__inspect" href="#{{ col.target }}" tabindex="0" aria-label="{% if glyph %}{{ glyph }} — {% endif %}{{ col.description }}">
+          <rect class="ob-viz__mark {{ col.band.modifier }}" x="{{ col.x }}" y="{{ plot.plot_y }}" width="{{ col.width }}"
+                height="{{ plot.plot_bottom - plot.plot_y }}" fill="{{ col.band.fill }}" stroke="#505867" stroke-dasharray="3 2"/>
+          {% if glyph %}<text class="ob-viz__label ob-viz__latency-glyph {{ col.band.modifier }}" aria-hidden="true"
+                 x="{{ col.x + col.width / 2 }}" y="{{ plot.plot_y + 16 }}" text-anchor="middle">{{ glyph }}</text>{% endif %}
+        </a>
+          {% else %}
+            {% for cell in col.cells %}
+        <a class="ob-viz__inspect" href="#{{ cell.target }}" tabindex="0" aria-label="{{ cell.label }}">
+          <rect class="ob-viz__mark ob-viz--level-{{ cell.level }}{% if cell.level == 0 %} ob-viz--zero{% endif %}"
+                x="{{ col.x }}" y="{{ cell.y }}" width="{{ col.width }}" height="{{ plot.bin_height }}" fill="{{ cell.fill }}" stroke="#728195" stroke-width="0.5"/>
+          {% if cell.level == 0 and col.width >= 18 %}<text class="ob-viz__label ob-viz__latency-glyph ob-viz--zero" aria-hidden="true"
+                 x="{{ col.x + col.width / 2 }}" y="{{ cell.y + 16 }}" text-anchor="middle">0</text>{% endif %}
+        </a>
+            {% endfor %}
+          {% endif %}
+        {% endfor %}
+        <line class="ob-viz__axis" x1="{{ plot.plot_x }}" x2="{{ plot.plot_x + plot.plot_width }}" y1="{{ plot.plot_bottom + 4 }}" y2="{{ plot.plot_bottom + 4 }}" stroke="currentColor"/>
+        {% for at, edge, align in ((plot.plot_x, latency_heatmap.rows[0].window.start, 'start'), (plot.plot_x + plot.plot_width, latency_heatmap.rows[-1].window.end, 'end')) %}
+        <line class="ob-viz__axis" x1="{{ at }}" x2="{{ at }}" y1="{{ plot.plot_bottom + 4 }}" y2="{{ plot.plot_bottom + 11 }}" stroke="currentColor"/>
+        <text class="ob-viz__axis ob-viz__label" x="{{ at }}" y="{{ plot.plot_bottom + 27 }}" text-anchor="{{ align }}" fill="currentColor">{{ edge.isoformat() }}</text>
+        {% endfor %}
+        <text class="ob-viz__axis ob-viz__label" x="{{ plot.plot_x + plot.plot_width / 2 }}" y="{{ plot.plot_bottom + 47 }}" text-anchor="middle" fill="currentColor">Elapsed time (UTC)</text>
+      </svg>
+    </div>
+    <p class="ob-viz__meta">Count scale: request observations per cell</p>
+    <ul class="ob-viz__legend" aria-label="Request observation count scale and availability" style="overflow-wrap: anywhere">
+      {% for key in plot.legend %}
+      <li><span class="ob-viz__swatch {{ key.modifier }}" aria-hidden="true" style="border-style:{{ 'dashed' if key.dashed else 'solid' }}"></span> {{ key.label }}</li>
+      {% endfor %}
+    </ul>
+    {% if plot.gaps %}
+    <ul aria-label="Time between supplied windows">
+      {% for gap in plot.gaps %}
+      <li id="{{ gap.target }}" tabindex="-1">{{ gap.description }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </figure>
+  {% elif plot and plot.hold %}
+  <p class="ob-viz__note">Geometry capacity: {{ plot.hold }}. The exact table is unchanged.</p>
+  {% endif %}
   {% if latency_heatmap.rows %}
-  <div role="region" aria-label="Latency heatmap" tabindex="0" style="overflow-x: auto">
-    <table>
+  <div class="ob-viz__scroller" role="region" aria-label="Exact latency heatmap table" tabindex="0" style="overflow-x: auto">
+    <table class="ob-viz__table"{% if has_plot %} id="{{ plot.id_prefix }}-table" tabindex="-1"{% endif %}>
       <caption>Request observations by exact UTC window and duration in seconds</caption>
       <thead>
         <tr>
@@ -20,7 +85,7 @@
           {% for bin in latency_heatmap.bins %}
           <th scope="col">
             {% if bin.lower_seconds is none %}≤ {{ bin.upper_seconds }} s
-            {% elif bin.upper_seconds is none %}&gt; {{ bin.lower_seconds }} s
+            {% elif bin.upper_seconds is none %}&gt; {{ bin.lower_seconds }} s (open-ended)
             {% else %}({{ bin.lower_seconds }}, {{ bin.upper_seconds }}] s{% endif %}
           </th>
           {% endfor %}
@@ -29,15 +94,16 @@
       </thead>
       <tbody>
         {% for row in latency_heatmap.rows %}
-        <tr>
+        {% set row_id = (plot.id_prefix ~ "-row-" ~ loop.index0) if has_plot else none %}
+        <tr{% if row_id %} id="{{ row_id }}" tabindex="-1"{% endif %}>
           <th scope="row">
             <time datetime="{{ row.window.start.isoformat() }}">{{ row.window.start.isoformat() }}</time>
             to <time datetime="{{ row.window.end.isoformat() }}">{{ row.window.end.isoformat() }}</time>
           </th>
           {% if row.counts is not none %}
             {% for count in row.counts %}
-            <td>
-              {% if latency_heatmap.peak_count > 0 %}
+            <td{% if row_id %} id="{{ row_id }}-bin-{{ loop.index0 }}" tabindex="-1"{% endif %}>
+              {% if not has_plot and latency_heatmap.peak_count > 0 %}
               <meter min="0" max="1" value="{{ count / latency_heatmap.peak_count }}" aria-hidden="true"></meter>
               {% endif %}
               <span class="latency-count">{{ count }}</span>
@@ -45,8 +111,19 @@
             {% endfor %}
             <td>{{ row.count }}</td>
           {% else %}
-          <td colspan="{{ latency_heatmap.bins | length + 1 }}">
+          <td class="ob-viz__note" colspan="{{ latency_heatmap.bins | length + 1 }}">
             Unavailable — {{ latency_reasons[row.reason_code] }}
+            {% set coverage_gaps = row.evidence.coverage.gaps if row.evidence and row.evidence.window == row.window else () %}
+            {% if coverage_gaps | length > 8 %}
+            <p>{{ coverage_gaps | length }} reported gaps; exact gap extents exceed the inline evidence capacity.</p>
+            {% elif coverage_gaps %}
+            <ul aria-label="Reported coverage gaps">
+              {% for gap in coverage_gaps %}
+              <li class="ob-viz--gap"><time datetime="{{ gap.start.isoformat() }}">{{ gap.start.isoformat() }}</time> to
+                  <time datetime="{{ gap.end.isoformat() }}">{{ gap.end.isoformat() }}</time> (UTC)</li>
+              {% endfor %}
+            </ul>
+            {% endif %}
           </td>
           {% endif %}
         </tr>
@@ -58,3 +135,4 @@
   <p>No latency windows were selected.</p>
   {% endif %}
 </section>
+{% endautoescape %}

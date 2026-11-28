@@ -1,0 +1,118 @@
+{# A caller supplies the same-source pure RecordedFlow as recorded_flow. #}
+{% macro amount(cell, lower_bound=false) -%}
+  {%- if cell.amount is none -%}Unknown
+  {%- else -%}{% if lower_bound or cell.unknown %}≥ {% endif %}{{ cell.amount }}
+  {%- endif -%}
+{%- endmacro %}
+{% macro readings(cell) -%}
+  {%- if cell.amount is none -%}No measured amount
+  {%- elif cell.amount == 0 -%}Measured zero{% if cell.unknown %} in known cells{% endif %}
+  {%- elif cell.unknown -%}Known subtotal
+  {%- else -%}Measured
+  {%- endif -%}
+  {%- if cell.unknown %} · {{ cell.unknown }} unknown value(s){% endif -%}
+{%- endmacro %}
+{% set flow = recorded_flow %}
+<section class="ob-viz ob-viz--flow ob-viz--recorded-flow" id="ob-recorded-flow" aria-labelledby="ob-recorded-flow-title">
+  <h2 class="ob-viz__title" id="ob-recorded-flow-title">Recorded source attribution</h2>
+  <p>Provider → provider-scoped model → recorded role. These are recorded usage dimensions, not account, workspace or request routing.</p>
+  {% if flow.window is not none %}
+    <dl class="ob-viz__meta" id="ob-recorded-flow-scope">
+      <dt>Loaded source digest</dt><dd><code>{{ flow.digest }}</code></dd>
+      <dt>Source window (UTC)</dt>
+      <dd><time datetime="{{ flow.window[0].isoformat() }}">{{ flow.window[0].isoformat() }}</time>
+        → <time datetime="{{ flow.window[1].isoformat() }}">{{ flow.window[1].isoformat() }}</time></dd>
+      <dt>Selected scope</dt>
+      <dd>Provider: {{ flow.selection.provider or 'All' }} · Model: {{ flow.selection.model or 'All' }} · Recorded role:
+          {{ {'turn': 'Model turns', 'compaction': 'Compaction'}.get(flow.selection.role, 'All') }}</dd>
+      <dt>Measure</dt><dd>{{ flow.measure_label }} ({{ flow.unit }})</dd>
+      {% if flow.reason != 'amount_capacity' %}
+        <dt>Source-wide omissions</dt><dd>{{ flow.files_skipped }} file(s) skipped · {{ flow.rejected_rows }} row(s) rejected</dd>
+      {% endif %}
+    </dl>
+    <p class="ob-viz__note">This summary is not proof of independent coverage or complete history.
+      Source-wide omissions cannot be assigned to particular bands.</p>
+  {% endif %}
+  {% if flow.source_rows %}
+    <p class="ob-viz__meta"><strong>Selected measured subtotal:</strong> {{ amount(flow.total, flow.lower_bound) }}{% if flow.total.amount is not none %} {{ flow.unit }}{% endif %} · {{ flow.source_rows | length }} accepted row(s){% if flow.total.unknown %} · {{ flow.total.unknown }} unknown value(s){% endif %}.</p>
+  {% endif %}
+  {% if flow.graph is not none %}
+    {% set graph = flow.graph %}
+    <figure>
+      <figcaption class="ob-viz__title" id="ob-recorded-flow-chart-title">{{ flow.measure_label }} by provider, model and recorded role</figcaption>
+      <p class="ob-viz__note" id="ob-recorded-flow-scale">
+        Both stages share one linear scale: the combined band thickness at each stage represents the same selected measured subtotal, not two separate totals. Spacing has no quantitative meaning. Follow a band or a node to inspect its exact amount. Unknown values and measured zeros have no width; positive shares below chart resolution remain in the table.
+      </p>
+      <ul class="ob-viz__legend" aria-label="Reading the chart">
+        <li>Column 1: providers</li><li>Column 2: provider-scoped models</li><li>Column 3: recorded roles</li>
+      </ul>
+      <div class="ob-viz__scroller" role="region" tabindex="0" aria-labelledby="ob-recorded-flow-chart-title">
+        <svg class="ob-viz__plot" width="{{ graph.width }}" height="{{ graph.height }}"
+             viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="group"
+             aria-labelledby="ob-recorded-flow-chart-title" aria-describedby="ob-recorded-flow-scale ob-recorded-flow-scope">
+          {% for link in graph.links if link.path is not none %}
+            <a class="ob-viz__inspect" href="#{{ link.id }}" tabindex="0" aria-label="Inspect {{ link.name }}: {{ amount(link.cell) }} {{ flow.unit }}">
+              <path class="ob-viz__mark ob-{{ flow.selection.measure }}{% if link.cell.unknown %} ob-viz--partial{% endif %}"
+                    d="{{ link.path }}" fill="currentColor" fill-opacity="0.42" />
+            </a>
+          {% endfor %}
+          {% for node in graph.nodes %}
+            {% set visible_label = node.label | truncate(26, true, '…', 0) %}
+            <a class="ob-viz__inspect" href="#{{ node.id }}" tabindex="0" aria-label="{{ visible_label }}{% if visible_label != node.name %} — {{ node.name }}{% endif %}: {{ amount(node.cell) }}{% if node.cell.amount is not none %} {{ flow.unit }}{% endif %}">
+              <text class="ob-viz__label" x="{{ node.x }}" y="{{ node.text_y }}" fill="currentColor" aria-hidden="true">{{ visible_label }}</text>
+              {% if node.height %}
+                <rect class="ob-viz__mark ob-{{ flow.selection.measure }}{% if node.cell.unknown %} ob-viz--partial{% endif %}"
+                      x="{{ node.x }}" y="{{ node.y }}" width="10" height="{{ node.svg_height }}" fill="currentColor" />
+              {% endif %}
+            </a>
+          {% endfor %}
+        </svg>
+      </div>
+    </figure>
+    <table class="ob-viz__table">
+      <caption>Exact bands and nodes ({{ flow.unit }})</caption>
+      <thead><tr><th scope="col">Recorded dimension</th><th scope="col">Exact amount</th><th scope="col">Measurement</th></tr></thead>
+      <tbody>
+        {% for mark in graph.links + graph.nodes %}
+          <tr id="{{ mark.id }}" tabindex="-1">
+            <th scope="row">{{ mark.name }}</th><td>{{ amount(mark.cell) }}</td>
+            <td>{{ readings(mark.cell) }}{% if not mark.height and mark.cell.amount %} · Below chart resolution{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="ob-viz__note">{{ {
+      'unbound_source': 'Unavailable: no exact loaded W17 source.',
+      'unsupported_selection': 'Unavailable: this selection was not validated for recorded attribution.',
+      'source_capacity': 'Source exceeds the supported usage-summary.v1 row limit. No subset is shown.',
+      'amount_capacity': 'Exact amounts exceed the inline renderer capacity. No approximations are shown.',
+      'no_selected_rows': 'No accepted source rows match this selection.',
+      'unknown_amounts': 'All selected amounts are unknown. No quantitative width is assigned.',
+      'measured_zero': 'Known selected amounts are measured zero. There are no positive bands.',
+      'geometry_capacity': 'Geometry capacity exceeded for this selection. No bands were dropped. The exact tables below still contain every selected row; use the existing provider/model filters for a narrower graph.'
+      }.get(flow.reason, 'Attribution unavailable.') }}</p>
+    {% if flow.groups %}
+      <table class="ob-viz__table">
+        <caption>Exact provider / model / recorded role totals ({{ flow.unit }})</caption>
+        <thead><tr><th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Recorded role</th><th scope="col">Exact amount</th><th scope="col">Measurement</th></tr></thead>
+        <tbody>{% for row in flow.groups %}
+          <tr><th scope="row">{{ row.key[0] }}</th><td>{{ row.key[1] }}</td><td>{{ row.role_label }}</td><td>{{ amount(row.cell) }}</td><td>{{ readings(row.cell) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    {% endif %}
+  {% endif %}
+  {% if flow.source_rows %}
+    <details>
+      <summary>Inspect all {{ flow.source_rows | length }} accepted source row(s)</summary>
+      <p>Pane is shown as recorded; it does not identify an account or workspace.</p>
+      <table class="ob-viz__table">
+        <caption>Exact selected source rows ({{ flow.unit }})</caption>
+        <thead><tr><th scope="col">Accepted row</th><th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Recorded role</th><th scope="col">Pane label</th><th scope="col">Exact amount</th><th scope="col">Measurement</th></tr></thead>
+        <tbody>{% for row in flow.source_rows %}
+          <tr><th scope="row">{{ row.number }}</th><td>{{ row.key[0] }}</td><td>{{ row.key[1] }}</td><td>{{ row.role_label }}</td><td>{{ row.pane if row.pane is not none else 'Unrecorded' }}</td><td>{{ amount(row.cell) }}</td><td>{{ readings(row.cell) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </details>
+  {% endif %}
+</section>

@@ -1,17 +1,74 @@
-<section aria-label="Output-token period comparison">
-  <h2>Output-token period comparison</h2>
-  <p>All recorded gateway observations. Provider, model and account filters do not apply to this comparison.</p>
+{% macro period_range(window) -%}
+  {% if window is not none %}<time datetime="{{ window.start.isoformat() }}">{{ window.start.isoformat() }}</time> to <time datetime="{{ window.end.isoformat() }}">{{ window.end.isoformat() }}</time>{% else %}UTC window unavailable{% endif %}
+{%- endmacro %}
+{% macro exact_amount(period) -%}
+  {% if period.total is not none %}{{ period.total }} tokens (complete total){% elif period.observed_sum is not none %}Known output sum: {{ period.observed_sum }} tokens (partial){% else %}Unknown{% endif %}
+{%- endmacro %}
+{% set count = comparison.periods | length %}
+{% set geometry = (components | default({})).get('comparison_geometry') %}
+{% set amount_labels = ('Earlier UTC period (baseline)', 'Later UTC period (current)') %}
+{% set sides = ('baseline', 'current') %}
+<section class="ob-viz ob-viz--compare" aria-label="Output-token period comparison">
+  <h2 class="ob-viz__title">Output-token period comparison</h2>
+  <p class="ob-viz__meta">All recorded gateway observations. Provider, model and account filters do not apply to this comparison.</p>
   {% if comparison.status == 'unavailable' %}
-  <p><strong>Comparison unavailable.</strong> {{ comparison.reason }}</p>
+  <p class="ob-viz__note"><strong>Comparison unavailable.</strong> {{ comparison.reason }}</p>
+  {% elif count > 2 %}
+  <p class="ob-viz__note"><strong>Comparison unavailable.</strong> This view supports at most two UTC periods; no subset is shown.</p>
   {% else %}
-  <p>Same UTC grain ({{ comparison.grain }}). The baseline is the immediately preceding period. Windows include the start and exclude the end.</p>
-  {% if comparison.delta is not none %}
+  {% if count == 2 %}
+  <p class="ob-viz__meta">Same UTC grain ({{ comparison.grain }}). The baseline is the immediately preceding period. Windows include the start and exclude the end.</p>
+  {% endif %}
+  {% if count == 2 and comparison.status == 'comparable' and comparison.delta is not none %}
   <p><strong>Current minus baseline:</strong> {{ '%+d' | format(comparison.delta) }} tokens</p>
   {% else %}
-  <p><strong>Delta unavailable.</strong> {{ comparison.reason }}</p>
+  <p class="ob-viz__note"><strong>Delta unavailable.</strong> {{ comparison.reason }}</p>
   {% endif %}
-  <div class="ob-table-scroll" tabindex="0" role="region" aria-label="Exact comparison table">
-    <table>
+  {% if count < 2 %}
+  <p class="ob-viz__note">Both UTC periods are required for the chart.</p>
+  {% elif geometry is none or geometry.comparison is not sameas comparison %}
+  <p class="ob-viz__note">Chart unavailable. Use the exact comparison table.</p>
+  {% elif geometry.reason %}
+  <p class="ob-viz__note">Chart unavailable. {{ geometry.reason }}</p>
+  {% else %}
+  <figure>
+    <figcaption class="ob-viz__title">Output tokens by UTC period</figcaption>
+    <p class="ob-viz__axis">{% if geometry.maximum is none %}No measured output-token values; no numeric scale.{% elif geometry.maximum == 0 %}Shared scale: 0 tokens only{% else %}Shared scale: 0 to {{ geometry.maximum }} tokens (linear){% endif %}</p>
+    <ul class="ob-viz__legend" aria-label="Chart legend">
+      <li>Solid bar: complete total</li><li>Dashed bar: known partial subtotal</li>
+      <li>Tick at origin: measured zero (total or partial)</li><li>No mark: unknown</li>
+    </ul>
+    <ol>
+      {% for mark in geometry.marks %}
+      {% set period = comparison.periods[loop.index0] %}
+      {% set side = sides[loop.index0] %}
+      {% set variants = 'ob-viz--' ~ side ~ (' ob-viz--partial' if mark.kind == 'partial' else '') ~ (' ob-viz--zero' if mark.value == 0 else '') %}
+      <li>
+        <p class="ob-viz__label"><strong>{{ amount_labels[loop.index0] }}</strong><br />{{ period_range(period.evidence.window) }}</p>
+        <a class="ob-viz__inspect{% if mark.kind == 'unknown' %} ob-viz--unknown{% endif %}" href="#ob-compare-exact-{{ side }}">
+          <span>{{ side | capitalize }} exact value: {{ exact_amount(period) }}</span>
+          {% if mark.width is not none or mark.value == 0 %}
+          <svg class="ob-viz__plot" width="100%" height="24" viewBox="0 0 324 24" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <line class="ob-viz__axis" x1="2" y1="19" x2="322" y2="19" stroke="currentColor" vector-effect="non-scaling-stroke" />
+            {% if mark.value == 0 %}
+            <line class="ob-viz__mark {{ variants }}" x1="2" y1="5" x2="2" y2="19" stroke="currentColor" stroke-width="2"{% if mark.kind == 'partial' %} stroke-dasharray="2 2"{% endif %} vector-effect="non-scaling-stroke" />
+            {% elif mark.kind == 'partial' %}
+            <line class="ob-viz__mark {{ variants }}" x1="2" y1="12" x2="{{ mark.end_x }}" y2="12" stroke="currentColor" stroke-width="4" stroke-dasharray="5 3" vector-effect="non-scaling-stroke" />
+            {% else %}
+            <rect class="ob-viz__mark {{ variants }}" x="2" y="5" width="{{ mark.width }}" height="14" fill="currentColor" />
+            {% endif %}
+          </svg>
+          {% endif %}
+        </a>
+        {% if mark.below_resolution %}<p class="ob-viz__note">Positive value below the chart’s resolution; use the exact value above.</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+  </figure>
+  {% endif %}
+  {% if count %}
+  <div class="ob-table-scroll ob-viz__scroller" tabindex="0" role="region" aria-label="Exact comparison table">
+    <table class="ob-viz__table">
       <caption>Exact output-token totals and measurement counts</caption>
       <thead><tr>
         <th scope="col">UTC period</th><th scope="col">Recorded rows</th><th scope="col">Measured</th>
@@ -19,11 +76,10 @@
       </tr></thead>
       <tbody>
       {% for period in comparison.periods %}
-      {% set label = 'Earlier UTC period (baseline)' if loop.first else 'Later UTC period (current)' %}
-      <tr>
-        <th scope="row">{{ label }}</th>
+      <tr{% if count == 2 %} id="ob-compare-exact-{{ sides[loop.index0] }}" tabindex="-1"{% endif %}>
+        <th scope="row">{{ amount_labels[loop.index0] if count == 2 else 'Supplied UTC period' }}<br />{{ period_range(period.evidence.window) }}</th>
         <td>{{ period.observed_rows }}</td><td>{{ period.known_rows }}</td><td>{{ period.unknown_rows }}</td>
-        <td>{% if period.total is not none %}{{ period.total }}{% elif period.observed_sum is not none %}Known output sum: {{ period.observed_sum }} tokens (partial){% else %}Unknown{% endif %}</td>
+        <td>{% if period.total is not none %}{{ period.total }}{% else %}{{ exact_amount(period) }}{% endif %}</td>
       </tr>
       {% endfor %}
       </tbody>
@@ -31,7 +87,7 @@
   </div>
   <h3>Output measurement composition</h3>
   {% for period in comparison.periods %}
-  {% set label = 'Baseline' if loop.first else 'Current' %}
+  {% set label = sides[loop.index0] | capitalize if count == 2 else 'Supplied period' %}
   <p><strong>{{ label }}:</strong>
     {% if period.observed_rows %}
     <meter min="0" max="{{ period.observed_rows }}" value="{{ period.known_rows }}" aria-label="{{ label }} rows with measured output"></meter>
@@ -40,24 +96,38 @@
   </p>
   {% endfor %}
   <details>
-    <summary>Both periods: windows and source evidence</summary>
+    <summary>{% if count == 2 %}Both periods: windows and source evidence{% else %}Supplied period: window and source evidence{% endif %}</summary>
     {% for period in comparison.periods %}
-    <h3>{{ 'Baseline' if loop.first else 'Current' }}</h3>
+    {% set evidence = period.evidence %}
+    <h3>{{ sides[loop.index0] | capitalize if count == 2 else 'Supplied period' }}</h3>
     <dl>
-      <dt>UTC interval</dt><dd><time datetime="{{ period.evidence.window.start.isoformat() }}">{{ period.evidence.window.start.isoformat() }}</time> to <time datetime="{{ period.evidence.window.end.isoformat() }}">{{ period.evidence.window.end.isoformat() }}</time></dd>
-      <dt>Source kind</dt><dd>{{ period.evidence.source.kind }}</dd>
-      <dt>Generation</dt><dd>{{ period.evidence.source.generation.id }}</dd>
-      <dt>Manifest SHA-256</dt><dd class="ob-table-scroll">{{ period.evidence.source.generation.manifest_sha256 }}</dd>
-      <dt>Consumed aggregate SHA-256</dt><dd class="ob-table-scroll">{{ period.evidence.source.loaded_sha256 }}</dd>
-      <dt>Independent source coverage</dt><dd>Complete for this UTC interval, regardless of per-row output measurement.</dd>
+      <dt>UTC interval</dt><dd>{{ period_range(evidence.window) }}</dd>
+      <dt>Source population</dt><dd>{{ evidence.scope.population if evidence.scope else 'Unavailable' }}</dd>
+      {% if evidence.source %}
+      <dt>Source kind</dt><dd>{{ evidence.source.kind }}</dd>
+      {% if evidence.source.generation %}
+      <dt>Generation authority</dt><dd>{{ evidence.source.generation.authority }}</dd>
+      <dt>Generation</dt><dd>{{ evidence.source.generation.id }}</dd>
+      <dt>Manifest SHA-256</dt><dd class="ob-table-scroll">{{ evidence.source.generation.manifest_sha256 }}</dd>
+      {% endif %}
+      <dt>Consumed aggregate SHA-256</dt><dd class="ob-table-scroll">{{ evidence.source.loaded_sha256 }}</dd>
+      {% endif %}
+      <dt>Independent source coverage</dt><dd>{% if evidence.coverage.state == 'complete' %}Complete for this UTC interval, regardless of per-row output measurement.{% else %}{{ evidence.coverage.state | capitalize }}{% endif %}</dd>
+      {% if comparison.coverage_sha256 %}
+      {% set proof = evidence.coverage.refs | selectattr('loaded_sha256', 'equalto', comparison.coverage_sha256) | first %}
+      {% if proof is defined %}<dt>Coverage proof ({{ proof.kind }})</dt><dd class="ob-table-scroll">{{ proof.loaded_sha256 }}</dd>{% endif %}
+      {% endif %}
       <dt>Verified source cutoff for this period</dt><dd><time datetime="{{ period.independently_verified_cutoff.isoformat() }}">{{ period.independently_verified_cutoff.isoformat() }}</time></dd>
     </dl>
     {% endfor %}
+    {% if comparison.source_cutoff is not none or comparison.coverage_sha256 or comparison.member_sha256 %}
     <dl>
-      <dt>Common comparison cutoff</dt><dd><time datetime="{{ comparison.source_cutoff.isoformat() }}">{{ comparison.source_cutoff.isoformat() }}</time></dd>
-      <dt>Independent coverage SHA-256</dt><dd class="ob-table-scroll">{{ comparison.coverage_sha256 }}</dd>
-      <dt>Export member SHA-256</dt><dd class="ob-table-scroll">{{ comparison.member_sha256 }}</dd>
+      {% if comparison.source_cutoff is not none %}<dt>Common comparison cutoff</dt><dd><time datetime="{{ comparison.source_cutoff.isoformat() }}">{{ comparison.source_cutoff.isoformat() }}</time></dd>{% endif %}
+      {% if comparison.coverage_sha256 %}<dt>Independent coverage SHA-256</dt><dd class="ob-table-scroll">{{ comparison.coverage_sha256 }}</dd>{% endif %}
+      {% if comparison.member_sha256 %}<dt>Export member SHA-256</dt><dd class="ob-table-scroll">{{ comparison.member_sha256 }}</dd>{% endif %}
     </dl>
+    {% endif %}
   </details>
+  {% endif %}
   {% endif %}
 </section>

@@ -58,8 +58,14 @@ from . import observatory_health as operational_health
 from . import observatory_investigate as investigation
 from . import observatory_latency as latency
 from . import observatory_replay as replay
+from . import observatory_runtime_inputs as runtime_inputs
 from . import runway as _runway
 from . import signals as _signals
+from .observatory_compare_geometry import build_comparison_geometry
+from .observatory_flow_geometry import build_flow_geometry
+from .observatory_latency_geometry import build_latency_geometry
+from .observatory_recorded_flow_geometry import build_recorded_flow
+from .observatory_timeline_geometry import build_timeline_geometry
 from .presentation import apply_display, apply_workload, attach_provider_capacity, capacity_summary
 
 _HERE = Path(__file__).resolve().parent
@@ -1704,9 +1710,9 @@ class ObservatoryInputs:
 OBSERVATORY_INPUTS: web.AppKey[Callable[[Mapping[str, Any]], ObservatoryInputs]] = web.AppKey(
     "observatory_admitted_inputs", Callable
 )
-_OBSERVATORY_RENDER: web.AppKey[Callable[[Mapping[str, Any]], dict[str, Any]]] = web.AppKey(
-    "observatory_render_components", Callable
-)
+_OBSERVATORY_RENDER: web.AppKey[
+    Callable[[Mapping[str, Any], runtime_inputs.SummarySelection | None], dict[str, Any]]
+] = web.AppKey("observatory_render_components", Callable)
 _OBSERVATORY_SECTION_IDS = (
     "ob-workspace-flow",
     "ob-latency-heatmap",
@@ -1717,15 +1723,20 @@ _OBSERVATORY_SECTION_IDS = (
 
 def _observatory_sections(
     ob: Mapping[str, Any],
+    binding: runtime_inputs.SummarySelection | None,
     *,
     resolver: Callable[[Mapping[str, Any]], ObservatoryInputs] | None,
+    summary_resolver: Callable[[runtime_inputs.SummarySelection], ObservatoryInputs],
 ) -> dict[str, Any]:
     """Project typed data only after the existing guard and W17 selection succeed."""
     # A W17 pin identifies usage-summary bytes, not any of the other sources.
     # Do not attach live inputs to a pin or infer a temporal selection from it.
-    supplied = (
-        resolver(ob) if resolver is not None and not ob.get("frozen") else ObservatoryInputs()
-    )
+    supplied = ObservatoryInputs()
+    if not ob.get("frozen"):
+        if resolver is not None:
+            supplied = resolver(ob)
+        elif binding is not None:
+            supplied = summary_resolver(binding)
     missing = observation_evidence.Evidence(
         None,
         None,
@@ -1739,7 +1750,7 @@ def _observatory_sections(
     if timeline is None and (digest := ob.get("loaded_sha256")):
         timeline = investigation.TimelineInput(investigation.SummarySelectionRef(digest))
     selection = timeline.selection_ref if timeline is not None else None
-    return {
+    components = {
         "coherent_section_ids": _OBSERVATORY_SECTION_IDS,
         "flow": flow.build_workspace_flow(
             workspace.evidence if workspace is not None else missing,
@@ -1769,12 +1780,25 @@ def _observatory_sections(
         ),
         "billing": reconcile_billing(supplied.estimate, supplied.settlement),
     }
+    components["workspace_flow_geometry"] = build_flow_geometry(components["flow"])
+    components["comparison_geometry"] = build_comparison_geometry(components["comparison"])
+    if (heatmap := components["latency"]) is not None:
+        components["latency_geometry"] = build_latency_geometry(heatmap)
+    if (timeline_view := components["investigate"]) is not None:
+        components["timeline_geometry"] = build_timeline_geometry(timeline_view)
+    if binding is not None and not ob.get("frozen"):
+        components["recorded_flow"] = build_recorded_flow(binding.summary, binding.selected)
+    return components
 
 
 def attach_ui(app: web.Application) -> None:
     """Wire jinja2 + the /ui routes onto an existing aiohttp app."""
     aiohttp_jinja2.setup(app, loader=jinja2.FileSystemLoader(str(_TEMPLATES)))
-    app[_OBSERVATORY_RENDER] = partial(_observatory_sections, resolver=app.get(OBSERVATORY_INPUTS))
+    app[_OBSERVATORY_RENDER] = partial(
+        _observatory_sections,
+        resolver=app.get(OBSERVATORY_INPUTS),
+        summary_resolver=runtime_inputs.make_summary_resolver(),
+    )
     # Every dynamic /ui route goes through the opt-in gate (ui/auth.py); the
     # static assets stay open so the sign-in page can be styled.
     app.router.add_get("/ui", _auth.guard(index))

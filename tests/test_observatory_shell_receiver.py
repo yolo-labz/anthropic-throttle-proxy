@@ -145,16 +145,51 @@ async def test_invalid_and_expired_pins_never_render_a_shell_or_current_bytes(ss
             assert html == "Pinned Observatory summary unavailable or expired."
 
 
-async def test_shell_stylesheet_is_versioned_and_available_on_existing_static_mount(ssr):
+async def test_recorded_flow_uses_the_one_current_summary_and_not_a_frozen_pin(ssr, monkeypatch):
+    client, publish = ssr
+    digest = publish(7)
+    source_read, render_flow = usage._read, routes.build_recorded_flow
+    loaded = []
+    recorded = []
+
+    def count_read(path):
+        summary, error = source_read(path)
+        loaded.append(summary)
+        return summary, error
+
+    def count_flow(summary, selected):
+        recorded.append((summary, selected.copy()))
+        return render_flow(summary, selected)
+
+    monkeypatch.setattr(usage, "_read", count_read)
+    monkeypatch.setattr(routes, "build_recorded_flow", count_flow)
+    uri = OBSERVATORY + "?provider=example&role=turn&measure=requests"
+    response = await client.get(uri)
+    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+    html = await response.text()
+    assert len(loaded) == len(recorded) == 1
+    actual, selected = recorded[0]
+    assert actual is loaded[0] and actual.loaded_sha256 == digest
+    assert selected == {"provider": "example", "model": "", "role": "turn", "measure": "requests"}
+    assert len(Shell(html).matching("id", "ob-recorded-flow")) == 1
+    assert "Exact bands and nodes (recorded calls)" in html
+    assert "7 recorded calls" in html and "not account, workspace or request routing" in html
+
+    frozen = await client.get(uri + f"&mode=frozen&as_of={digest}")
+    assert frozen.status == 200 and frozen.headers["Cache-Control"] == "no-store"
+    html = await frozen.text()
+    assert len(loaded) == 2 and len(recorded) == 1
+    assert 'id="ob-recorded-flow"' not in html and 'id="ob-exact-data"' in html
+
+
+async def test_observatory_stylesheets_are_versioned_and_served_in_cascade_order(ssr):
     client, _ = ssr
     response = await client.get(OBSERVATORY)
     page = Shell(await response.text())
     links = [a["href"] for tag, a in page.tags if tag == "link" and a.get("rel") == "stylesheet"]
-    assert links[-2:] == [
-        f"/ui/static/observatory.css?v={routes._ASSET_V}",
-        f"/ui/static/observatory-shell.css?v={routes._ASSET_V}",
-    ]
-    style = await client.get(links[-1])
-    assert style.status == 200 and style.content_type == "text/css"
-    source = routes._STATIC / "observatory-shell.css"
-    assert await style.read() == source.read_bytes()
+    names = ("style.css", "observatory.css", "observatory-shell.css", "observatory-visuals.css")
+    assert links == [f"/ui/static/{name}?v={routes._ASSET_V}" for name in names]
+    for name, href in zip(names[1:], links[1:], strict=True):
+        style = await client.get(href)
+        assert style.status == 200 and style.content_type == "text/css"
+        assert await style.read() == (routes._STATIC / name).read_bytes()

@@ -9,13 +9,17 @@
   <link rel="stylesheet" href="/ui/static/style.css?v={{ asset_v }}">
   <link rel="stylesheet" href="/ui/static/observatory.css?v={{ asset_v }}">
   <link rel="stylesheet" href="/ui/static/observatory-shell.css?v={{ asset_v }}">
+  <link rel="stylesheet" href="/ui/static/observatory-visuals.css?v={{ asset_v }}">
 </head>
 <body class="observatory">
 {% if components | default(false) %}
   {% set workspace_flow = components.flow %}
+  {% set workspace_flow_geometry = components.get("workspace_flow_geometry") %}
   {% set latency_heatmap = components.latency %}
+  {% set latency_geometry = components.get("latency_geometry") %}
   {% set comparison = components.comparison %}
   {% set investigate = components.investigate %}
+  {% set timeline_geometry = components.get("timeline_geometry") %}
   {% set replay = components.replay %}
 {% endif %}
 <a class="ob-skip" href="#ob-main">Skip to main content</a>
@@ -104,6 +108,10 @@
       {% if not ob.frozen|default(false) %}<p class="ob-captured">Page captured {{ ob.captured_at }}.<br>Source time does not advance while you inspect.</p>{% endif %}
     </aside>
   </div>
+  {% if components | default(false) and components.get("recorded_flow") is not none %}
+    {% set recorded_flow = components.recorded_flow %}
+    {% include "partials/observatory_recorded_flow.html" %}
+  {% endif %}
   <details class="ob-data-drawer" id="ob-exact-data">
     <summary><span><span class="ob-eyebrow">EXACT DATA</span><strong>Inspect {{ ob.matched_rows }} matched source rows</strong></span><span>Counts, attribution &amp; unknowns <span aria-hidden="true">↗</span></span></summary>
     <div class="ob-data-intro"><p>The same source rows drive the chart and these totals. “Unknown” is absent measurement; “≥” means at least the known sum.</p><p>All token columns use tokens. Recorded calls use source records. Reasoning remains a subset of output.</p></div>

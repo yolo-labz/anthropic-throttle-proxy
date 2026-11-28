@@ -4,10 +4,11 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from html.parser import HTMLParser
 from secrets import token_urlsafe
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import aiohttp_jinja2
@@ -20,6 +21,7 @@ from anthropic_throttle_proxy.ui import (
     auth,
     observatory_compare,
     observatory_evidence,
+    observatory_investigate,
     routes,
     usage,
 )
@@ -158,7 +160,12 @@ def _check_exact_table(doc):
 
 
 @pytest.fixture
-async def cut(tmp_path, monkeypatch):
+def timeline_binding():
+    return Mock(return_value=routes.ObservatoryInputs())
+
+
+@pytest.fixture
+async def cut(tmp_path, monkeypatch, request):
     path = tmp_path / "usage.json"
     token = token_urlsafe()
     authfile = tmp_path / "ui-token"
@@ -173,6 +180,8 @@ async def cut(tmp_path, monkeypatch):
     monkeypatch.setitem(usage._cache, "key", None)
     monkeypatch.setitem(usage._cache, "result", (None, None))
     app = web.Application()
+    if getattr(request, "param", None) == "bound-timeline":
+        app[routes.OBSERVATORY_INPUTS] = request.getfixturevalue("timeline_binding")
     routes.attach_ui(app)
     app.on_startup.clear()  # existing loopback harness; no refresh or samplers
     rendered = []
@@ -323,13 +332,99 @@ async def test_route_sections_match_native_nav_and_explain_unavailable_without_n
             re.I,
         )
         assert not any(n.tag in {"meter", "progress", "canvas"} for n in section.elements())
-        assert not any(re.fullmatch(r"0(?:\.0+)?", n.text()) for n in section.elements("td"))
-    assert len(reasons) == len(_LABELS), "unavailable reasons must be source-specific"
+        amounts = [n.text() for n in section.elements("td")]
+        if state == "current" and id_ == "ob-workspace-flow":
+            workspace = context["components"]["flow"]
+            assert (
+                workspace.measured == workspace.unallocated == context["ob"]["total"]["value"] == 0
+            )
+            assert workspace.allocated is workspace.complete_total is None
+            assert "0" in amounts  # An actual measured zero, not a placeholder for missing data.
+        else:
+            assert not any(re.fullmatch(r"0(?:\.0+)?", amount) for amount in amounts)
+    assert len(reasons) == len(_LABELS), "availability reasons must be source-specific"
     if state == "missing":
         assert "/ui" in [n.attrs.get("href") for n in doc.elements("a")]
         assert _by_id(doc, "ob-source").text().startswith("Required source")
     else:
         _check_exact_table(doc)
+
+
+@pytest.mark.parametrize("cut", ["bound-timeline"], indirect=True)
+@pytest.mark.parametrize("wrong_scope", [False, True], ids=["ready", "wrong-scope"])
+async def test_authenticated_current_uses_typed_timeline_but_frozen_never_calls_binding(
+    cut, timeline_binding, wrong_scope
+):
+    client, token, publish, _, rendered = cut
+    digest = publish()
+    ev = observatory_evidence
+    tl = observatory_investigate
+    start = datetime(2026, 1, 2, 3, tzinfo=UTC)
+    next_minute = start + timedelta(minutes=1)
+    window = ev.Window(start, next_minute + timedelta(minutes=1), 60, half_open=True)
+    scope = ev.Scope("fixture-requests", (("provider", "fixture-zero"),))
+    selection = tl.IntervalSelectionRef("fixture-opaque-ref", window, scope)
+    actual_scope = (
+        ev.Scope(scope.population, (("provider", "fixture-other"),)) if wrong_scope else scope
+    )
+    generation = ev.Generation("timeline-fixture", "cut-g1", "a" * 64)
+    proof = ev.Evidence(
+        ev.SourceRef("fixture-timeline", "b" * 64, generation),
+        window,
+        actual_scope,
+        "errors",
+        "count",
+        ev.Coverage("complete", refs=(ev.SourceRef("fixture-checkpoint", "c" * 64, generation),)),
+    )
+    mark = 27183
+    measured = tl.MeasuredSeries(
+        selection, (tl.MeasuredPoint(start, 0), tl.MeasuredPoint(next_minute, mark)), proof
+    )
+    timeline_binding.return_value = routes.ObservatoryInputs(
+        timeline=tl.TimelineInput(
+            selection, (tl.ConsumerResult("observed", measured, proof, None),)
+        )
+    )
+    uri = _PATH + "?provider=fixture-zero&measure=output"
+    denied = await client.get(uri, allow_redirects=False)
+    assert denied.status == 303
+    timeline_binding.assert_not_called()
+    await _signed_in(client, token)
+
+    doc = _DOM(await _get(client, uri)).root
+    _check_section_links(doc, uri)
+    timeline_binding.assert_called_once()
+    (bound_selection,) = timeline_binding.call_args.args
+    assert bound_selection["selected"]["provider"] == "fixture-zero"
+    assert bound_selection["loaded_sha256"] == digest
+    live = _by_id(doc, "ob-investigate-timeline")
+    live_view = rendered[-1][1]["components"]["investigate"]
+    assert live_view.selection_kind == "selected_interval" and live_view.window == window
+    if wrong_scope:
+        assert not list(live.elements("table")) and str(mark) not in live.text()
+        assert "Series scope does not match" in live.text()
+        assert not live_view.selected and live_view.unavailable[0].status == "rejected"
+    else:
+        [table] = list(live.elements("table"))
+        assert next(table.elements("caption")).text() == "fixture-requests: errors (count)"
+        assert [n.text() for n in table.elements("th") if n.attrs.get("scope") == "col"] == [
+            "Observed at (UTC)",
+            "Measured value",
+        ]
+        [body] = list(table.elements("tbody"))
+        assert [
+            (next(row.elements("time")).attrs["datetime"], list(row.elements("td"))[-1].text())
+            for row in body.elements("tr")
+        ] == [(start.isoformat(), "0"), (next_minute.isoformat(), str(mark))]
+        assert live_view.selected[0].evidence == proof
+
+    frozen_uri = _href(doc, "Freeze this summary")
+    frozen = _DOM(await _get(client, frozen_uri)).root
+    timeline_binding.assert_called_once()  # even though the same ready adapter is still bound
+    assert rendered[-1][1]["components"]["investigate"].selection_kind == "w17_summary"
+    frozen_timeline = _by_id(frozen, "ob-investigate-timeline")
+    assert "Summary only" in frozen_timeline.text() and str(mark) not in frozen_timeline.text()
+    assert not list(frozen_timeline.elements("table"))
 
 
 async def test_navigation_default_and_style_contract(cut):

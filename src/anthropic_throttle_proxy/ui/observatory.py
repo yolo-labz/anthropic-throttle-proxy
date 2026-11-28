@@ -22,6 +22,7 @@ from aiohttp import web
 
 from .. import usage_summary as us
 from . import usage
+from .observatory_runtime_inputs import SUMMARY_SELECTION_KEY, SummarySelection
 
 MEASURES = (
     ("tokens", "Accounted tokens"),
@@ -136,7 +137,13 @@ def _options(query: Mapping[str, str], summary: us.Summary) -> dict[str, str]:
     return selected
 
 
-def build_view(summary: us.Summary, query: Mapping[str, str], *, now: float) -> dict[str, Any]:
+def build_view(
+    summary: us.Summary,
+    query: Mapping[str, str],
+    *,
+    now: float,
+    bind_runtime_inputs: bool = False,
+) -> dict[str, Any]:
     """Pure, deterministic projection shared by the live route and fixtures."""
     selected = _options(query, summary)
     measure = selected["measure"]
@@ -184,7 +191,7 @@ def build_view(summary: us.Summary, query: Mapping[str, str], *, now: float) -> 
     if total["value"] is not None and (source_omissions or total["unknown"]):
         # Do not round a lower bound up or attach source omissions to individual groups.
         headline = f"≥ {total['value']:,}"
-    return {
+    context = {
         "state": "ok",
         "selected": selected,
         "provider_options": sorted({r.provider for r in summary.rows}),
@@ -231,6 +238,11 @@ def build_view(summary: us.Summary, query: Mapping[str, str], *, now: float) -> 
         "rejected_rows": summary.rejected_rows,
         "captured_at": _stamp(datetime.fromtimestamp(now, UTC)),
     }
+    if bind_runtime_inputs and summary.loaded_sha256 is not None:
+        context[SUMMARY_SELECTION_KEY] = SummarySelection(
+            summary, selected, tuple(rows), total["unknown"]
+        )
+    return context
 
 
 class _PinnedSummaryUnavailable(Exception):
@@ -266,7 +278,9 @@ def view(
         return pinned
     if summary is None:
         return {"state": "error", "error": error}
-    current = build_view(summary, query, now=time.time() if now is None else now)
+    current = build_view(
+        summary, query, now=time.time() if now is None else now, bind_runtime_inputs=True
+    )
     if summary.loaded_sha256:
         selection = current["selected"] | {"mode": "frozen", "as_of": summary.loaded_sha256}
         current["freeze_url"] = "/ui/observatory?" + urlencode(selection)
@@ -323,8 +337,9 @@ async def index(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text=str(exc), headers={"Cache-Control": "no-store"}) from None
     from .routes import _ASSET_V, _OBSERVATORY_RENDER
 
+    binding = context.pop(SUMMARY_SELECTION_KEY, None)
     render_components = request.app.get(_OBSERVATORY_RENDER)
-    components = render_components(context) if render_components is not None else {}
+    components = render_components(context, binding) if render_components is not None else {}
     response = aiohttp_jinja2.render_template(
         "observatory.html",
         request,

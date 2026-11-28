@@ -1,11 +1,13 @@
-{# One standalone source/coverage panel; callers supply a WorkspaceFlow as workspace_flow. #}
+{# A caller may additionally supply build_flow_geometry(workspace_flow). #}
 {% set evidence = workspace_flow.evidence %}
-<section class="ob-workspace-flow-source" aria-labelledby="ob-workspace-flow-source-title">
+{% set geometry = workspace_flow_geometry | default(none) %}
+{% set held_amount = geometry is not none and geometry.reason in ['amount_capacity', 'invalid_lanes', 'incompatible_source'] %}
+<section class="ob-workspace-flow-source ob-viz ob-viz--flow" aria-labelledby="ob-workspace-flow-source-title">
   <h2 id="ob-workspace-flow-source-title">Workspace attribution: source and coverage</h2>
   {% if workspace_flow.selection == 'independent_global' %}
     <p>Independent of the requested selection. These figures describe only the actual source population below.</p>
   {% endif %}
-  <dl>
+  <dl class="ob-viz__meta">
     <dt>Source</dt>
     <dd>{{ evidence.source.kind if evidence.source is not none else 'Unavailable' }}</dd>
     <dt>Actual population</dt>
@@ -29,10 +31,18 @@
       {% if evidence.coverage.reasons %}({{ evidence.coverage.reasons | join(', ') }}){% endif %}
     </dd>
   </dl>
-  {% if workspace_flow.measured is none %}
+  {% if held_amount %}
+    {% if geometry.reason == 'amount_capacity' %}
+      <p class="ob-viz__note">Exact amounts exceed the inline renderer’s value capacity. No values are approximated.</p>
+    {% elif geometry.reason == 'invalid_lanes' %}
+      <p class="ob-viz__note">Flow geometry is unavailable: supplied lanes cannot be represented without overlap or invalid amounts.</p>
+    {% else %}
+      <p class="ob-viz__note">Unavailable: no compatible measured amount for this source and scope.</p>
+    {% endif %}
+  {% elif workspace_flow.measured is none %}
     <p>Unavailable: no compatible measured amount for this source and scope.</p>
   {% else %}
-    <table>
+    <table class="ob-viz__table">
       <caption>Workspace attribution at actual source scope — {{ evidence.measure | replace('_', ' ') }} (tokens)</caption>
       <thead><tr><th scope="col">Accounting</th><th scope="col">Exact measured amount</th></tr></thead>
       <tbody>
@@ -51,7 +61,86 @@
       </tbody>
     </table>
   {% endif %}
-  {% if workspace_flow.unknown_amounts %}
-    <p>Observations with unknown amounts: {{ workspace_flow.unknown_amounts }}. These are not counted as zero.</p>
+  {% if not held_amount and workspace_flow.unknown_amounts %}
+    <p class="ob-viz__note">Observations with unknown amounts: {{ workspace_flow.unknown_amounts }}. These are not counted as zero.</p>
+  {% endif %}
+  {% if geometry is not none %}
+    {% if geometry.source_height is not none %}
+      <figure>
+        <figcaption class="ob-viz__title" id="ob-flow-plot-title">Source to workspace lanes — {{ geometry.measure | replace('_', ' ') }} (tokens)</figcaption>
+        <p class="ob-viz__note" id="ob-flow-plot-description">
+          Band thickness is the share of the measured source amount. Destination gaps separate lanes and have no quantity.
+          Each band leads to its numbered destination. Select the band or its number to inspect the exact amount below.
+          {% if workspace_flow.complete_total is none %}Bands represent only the measured subtotal.{% endif %}
+        </p>
+        <ul class="ob-viz__legend" aria-label="Band types">
+          <li><span class="ob-viz__swatch ob-viz--allocated" aria-hidden="true"></span> Allocated to a workspace</li>
+          <li><span class="ob-viz__swatch ob-viz--unallocated" aria-hidden="true"></span> Unallocated</li>
+        </ul>
+        <svg class="ob-viz__plot" width="368" height="{{ geometry.height }}"
+             viewBox="0 0 368 {{ geometry.height }}" role="group"
+             aria-labelledby="ob-flow-plot-title" aria-describedby="ob-flow-plot-description">
+          <rect class="ob-viz__axis" x="20" y="12" width="8" height="{{ geometry.source_height }}" fill="currentColor" aria-hidden="true" />
+          {% for mark in geometry.lanes %}
+            {% if mark.path is not none %}
+              {% set lane = mark.lane %}
+              {% set kind = 'allocated' if lane.workspace is not none else 'unallocated' %}
+              {% set lane_number = loop.index %}
+              {% set lane_name = 'Unallocated: ' ~ (lane.reason or 'workspace unbound') if lane.workspace is none else 'Workspace ' ~ lane.workspace %}
+              <a class="ob-viz__inspect" tabindex="0" href="#{{ mark.id }}"
+                 aria-label="{{ lane_number }}. {{ lane_name }}: {{ lane.measured }} tokens{% if lane.unknown_amounts %} measured subtotal; {{ lane.unknown_amounts }} unknown amount(s){% endif %}">
+                <path class="ob-viz__mark ob-viz--{{ kind }} ob-{{ geometry.measure }}{% if workspace_flow.complete_total is none %} ob-viz--partial{% endif %}"
+                      d="{{ mark.path }}" fill="currentColor" />
+                <text class="ob-viz__label" x="339" y="{{ mark.destination_y }}" dominant-baseline="middle"
+                      fill="currentColor" aria-hidden="true">{{ lane_number }}</text>
+              </a>
+            {% endif %}
+          {% endfor %}
+        </svg>
+      </figure>
+    {% elif geometry.reason == 'all_measured_zero' %}
+      <p class="ob-viz__note">All measured amounts are zero. There are no positive bands to draw.</p>
+    {% elif geometry.reason == 'unknown_amounts_only' %}
+      <p class="ob-viz__note">All supplied lane amounts are unknown. No quantitative width is assigned.</p>
+    {% elif geometry.reason == 'lane_capacity' %}
+      <p class="ob-viz__note">Flow exceeds inline lane capacity. No subset is drawn; the source totals remain above.</p>
+    {% elif geometry.reason == 'label_capacity' %}
+      <p class="ob-viz__note">Flow exceeds inline lane-label capacity. No subset is drawn; the source totals remain above.</p>
+    {% endif %}
+    {% if geometry.lanes %}
+      {% if geometry.lanes | rejectattr('state', 'equalto', 'drawn') | list %}
+        <ul class="ob-viz__legend" aria-label="Inspect lanes without bands">
+          {% for mark in geometry.lanes if mark.path is none %}
+            <li>
+              <a class="ob-viz__inspect" href="#{{ mark.id }}">
+                {{ 'Unallocated: ' ~ (mark.lane.reason or 'workspace unbound') if mark.lane.workspace is none else 'Workspace ' ~ mark.lane.workspace }}
+                — {{ {'zero': 'measured zero', 'unknown': 'unknown amount', 'below_resolution': 'below chart resolution'}[mark.state] }}
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      <table class="ob-viz__table">
+        <caption>Exact workspace lanes at actual source scope — {{ geometry.measure | replace('_', ' ') }} (tokens)</caption>
+        <thead><tr><th scope="col">Lane</th><th scope="col">Measured amount</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+          {% for mark in geometry.lanes %}
+            {% set lane = mark.lane %}
+            <tr id="{{ mark.id }}" tabindex="-1"{% if mark.state == 'zero' %} class="ob-viz--zero"{% elif mark.state == 'unknown' %} class="ob-viz--unknown"{% endif %}>
+              <th scope="row">
+                {% if mark.path is not none %}{{ loop.index }}. {% endif %}
+                {% if lane.workspace is none %}Unallocated{% if lane.reason %} — {{ lane.reason }}{% endif %}
+                {% else %}Workspace {{ lane.workspace }}{% endif %}
+              </th>
+              <td>{{ lane.measured if lane.measured is not none else 'Unknown' }}</td>
+              <td>
+                {{ {'drawn': 'Measured', 'below_resolution': 'Below chart resolution', 'zero': 'Measured zero', 'unknown': 'No quantitative width'}[mark.state] }}
+                {% if lane.unknown_amounts %} · {{ lane.unknown_amounts }} unknown amount(s){% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
   {% endif %}
 </section>
