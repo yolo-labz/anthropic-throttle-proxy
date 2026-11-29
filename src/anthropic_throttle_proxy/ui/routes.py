@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -924,6 +924,46 @@ def _lane_meters(lane: dict[str, Any]) -> list[dict]:
     ]
 
 
+def _post_reset_reason(lane: dict[str, Any], now: float) -> str:
+    """Display-only post-reset note (THRVIZ-014 option a); routing is untouched.
+
+    A meter whose own reset has passed with no observation after it no longer
+    proves its reading. This note says so beside the row; the row's status and
+    meter still show the pre-reset reading, exactly as main computes them. Read
+    only: the lane row is the shared lanes.view snapshot that routing also reads.
+    Same rule as option b's awaiting-refresh: an unknown observation clock counts
+    as pre-reset, and a still-open full meter proves exhaustion anyway, so it adds
+    no note. Empty when nothing applies.
+    """
+    if lane.get("status") not in ("ok", "exhausted"):
+        return ""
+    age = lane.get("sample_age_s")
+    observed = now - age if isinstance(age, int | float) else None
+    meters = [m for m in lane.get("meters") or [] if isinstance(m, dict)]
+    pending = [
+        m
+        for m in meters
+        if isinstance(m.get("resets_at"), int | float)
+        and m["resets_at"] <= now
+        and (observed is None or observed < m["resets_at"])
+    ]
+    if not pending:
+        return ""
+    proven = any(
+        m not in pending and not m.get("unlimited") and (m.get("used_pct") or 0.0) >= 100.0
+        for m in meters
+    )
+    if proven:
+        return ""
+    # Each pending meter keeps its own reset time (N02 v16 F1), earliest first.
+    resets = ", ".join(
+        f"{m.get('label') or '?'} reset "
+        + datetime.fromtimestamp(m["resets_at"], UTC).strftime("%d/%m/%Y %H:%M UTC")
+        for m in sorted(pending, key=lambda m: m["resets_at"])
+    )
+    return f"{resets}; usage unknown until a post-reset sample"
+
+
 def _lane_subscription_row(lane: dict[str, Any], now: float) -> dict:
     """One Subscriptions row from a lane report entry (burn pace included)."""
     pace, eta = _lane_pace_eta(lane, now)
@@ -951,6 +991,7 @@ def _lane_subscription_row(lane: dict[str, Any], now: float) -> dict:
         "status": lane.get("status") or "unknown",
         "status_icon": _STATUS_ICONS.get(lane.get("status") or "unknown", "❔"),
         "detail": lane.get("reason") or "",
+        "post_reset": _post_reset_reason(lane, now),
         "billing": lane.get("billing"),
     }
 

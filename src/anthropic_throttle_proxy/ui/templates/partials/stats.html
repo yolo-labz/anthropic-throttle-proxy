@@ -327,6 +327,7 @@
                describes, which is a head-turn per row while scanning. #}
             <span class="lane-status lane-{{ s.status | replace(' ', '-') }}" {% if s.detail %}title="{{ s.detail }}"{% endif %}><span aria-hidden="true">{{ s.status_icon or "❔" }}</span> {{ s.status }}</span>
           </div>
+          {% if s.post_reset | default('') %}<div class="im-caption is-warn-text post-reset">⏳ {{ s.post_reset }} · the reading shown predates the reset</div>{% endif %}
           {% if s.enrollment | default('') %}<div class="im-caption">Native enrollment: {{ s.enrollment }}</div>{% endif %}
           {% if s.catalogue_reason | default('') %}<div class="im-caption">{{ s.catalogue_reason }}</div>{% endif %}
           {% set closed = s.closed | default(none) %}
