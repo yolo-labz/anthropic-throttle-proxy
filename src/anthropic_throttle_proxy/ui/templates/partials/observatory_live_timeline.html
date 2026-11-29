@@ -28,14 +28,20 @@
         <g data-observatory-chart-gaps>{% for row in track.rows if row.status != 'measured' %}
         <line data-observatory-chart-id="{{ row.timestamp }}" class="ob-viz--gap" x1="{{ row.x }}" x2="{{ row.x }}" y1="{{ live_timeline.top }}" y2="{{ live_timeline.bottom }}" stroke="currentColor" stroke-dasharray="4 3"><title>{{ row.status | e }}: {{ row.reason | e }}</title></line>
         {% endfor %}
-        </g><g data-observatory-chart-marks>{% for row in track.rows if row.y is not none %}
-        <a data-observatory-chart-id="{{ row.timestamp }}" class="ob-viz__inspect" tabindex="0" href="#{{ row.id | e }}" aria-label="{{ track.label | e }} ({{ track.unit | e }}): {{ row.value | e }} at UTC epoch {{ row.timestamp | e }}">
+        </g>
+        {#- 32 units = 24 CSS px at the 510px minimum plot width. Closer marks are not targets. -#}
+        {%- set ns = namespace(prev=none, dense=false, count=0) %}
+        {%- for row in track.rows if row.y is not none %}{% if ns.prev is not none and row.x - ns.prev < 32 %}{% set ns.dense = true %}{% endif %}{% set ns.prev = row.x %}{% set ns.count = ns.count + 1 %}{% endfor %}
+        <g data-observatory-chart-marks>{% for row in track.rows if row.y is not none %}
+        <a data-observatory-chart-id="{{ row.timestamp }}" class="ob-viz__inspect{% if ns.dense %} ob-viz__inspect--passive{% endif %}" tabindex="{{ -1 if ns.dense else 0 }}" href="#{{ row.id | e }}" aria-label="{{ track.label | e }} ({{ track.unit | e }}): {{ row.value | e }} at UTC epoch {{ row.timestamp | e }}">
           <circle class="ob-viz__mark ob-viz--current{% if row.zero %} ob-viz--zero{% endif %}" cx="{{ row.x }}" cy="{{ row.y }}" r="4" fill="{% if row.zero %}none{% else %}currentColor{% endif %}" stroke="currentColor"><title>{{ track.label | e }} ({{ track.unit | e }}): {{ row.value | e }}</title></circle>
+          <rect class="ob-viz__hit" data-observatory-chart-hit x="{{ row.x - 16 }}" y="{{ row.y - 16 }}" width="32" height="32" />
         </a>
         {% endfor %}
         </g>
       </svg>
     </div>
+    {% if ns.dense %}<p><a class="ob-viz__inspect" href="#{{ live_timeline.id | e }}-exact">Inspect all {{ ns.count }} plotted observations of {{ track.label | e }}</a></p>{% endif %}
   </figure>
   {% endif %}
   {% endfor %}

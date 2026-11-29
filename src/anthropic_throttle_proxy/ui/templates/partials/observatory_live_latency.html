@@ -23,14 +23,15 @@
       <figcaption class="ob-viz__title" id="{{ group.id }}-distribution">Observations by disjoint duration bucket</figcaption>
       <p class="ob-viz__meta" data-observatory-chart-scale>{{ 'Between-scrape' if delta else 'Cumulative' }}: 0 to {{ group.maximum }} observations. Bucket ranges are categories, not continuous widths.</p>
       <div class="ob-viz__scroller" tabindex="0" role="region" aria-label="Duration bucket chart">
-        <svg viewBox="0 0 664 160" width="100%" height="160" role="img" aria-labelledby="{{ group.id }}-distribution" data-observatory-chart-plot>
+        <svg viewBox="0 0 664 160" width="100%" height="160" role="group" aria-labelledby="{{ group.id }}-distribution" data-observatory-chart-plot>
           <path d="M 32 18 V 108 H 632" fill="none" stroke="currentColor" class="ob-viz__axis" />
           <g data-observatory-chart-marks>
           {% for bin in group.bins if group.status == 'measured' %}
             {% set count = (bin.delta if delta else bin.count) | int %}
             {% set height = 90 * count / group.maximum if group.maximum else 0 %}
             <a data-observatory-chart-id="{{ bin.bound }}" href="#{{ group.id }}-bin-{{ loop.index0 }}" tabindex="0" aria-label="{{ bin.label }}: {{ count }} observations">
-              <rect x="{{ 32 + loop.index0 * 600 / group.bins | length }}" y="{{ 108 - height }}" width="{{ 600 / group.bins | length - 2 }}" height="{{ height }}" fill="currentColor"><title>{{ bin.label }}</title></rect>
+              <rect class="ob-viz__mark" x="{{ 32 + loop.index0 * 600 / group.bins | length }}" y="{{ 108 - height }}" width="{{ 600 / group.bins | length - 2 }}" height="{{ height }}" fill="currentColor"><title>{{ bin.label }}</title></rect>
+              <rect class="ob-viz__hit" data-observatory-chart-hit x="{{ 32 + loop.index0 * 600 / group.bins | length }}" y="18" width="{{ 600 / group.bins | length - 2 }}" height="90" />
             </a>
           {% endfor %}
           </g>

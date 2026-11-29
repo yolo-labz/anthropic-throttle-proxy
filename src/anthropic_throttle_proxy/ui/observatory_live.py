@@ -74,6 +74,11 @@ def _retained_sources():
     return _retained_lane_report(), summary
 
 
+def _publication(summary: Any) -> str | None:
+    """Loaded-bytes identity of a usage summary; None for absence or an unloaded object."""
+    return getattr(summary, "loaded_sha256", None)
+
+
 class LiveCollector:
     """One bounded process-local capture shared by all authenticated UI readers."""
 
@@ -82,6 +87,7 @@ class LiveCollector:
         self.previous = None
         self.comparisons = SubscriptionComparisons()
         self.cached = None
+        self.cached_summary: Any = None  # the usage publication the cached capture describes
         self.captured_monotonic = 0.0
 
     async def capture(self, summary: Any = _SUMMARY_UNSET) -> dict[str, Any]:
@@ -89,6 +95,7 @@ class LiveCollector:
             report, summary = await asyncio.to_thread(_retained_sources)
         else:
             report = await asyncio.to_thread(_retained_lane_report)
+        self.cached_summary = summary
         process = collect_process_inputs(source_key=PROCESS_SOURCE, observed_at=time.time())
         result = assemble_live(
             process, report, _oauth_observations(), summary, self.previous, self.comparisons
@@ -98,7 +105,12 @@ class LiveCollector:
 
     async def __call__(self, summary: Any = _SUMMARY_UNSET) -> dict[str, Any]:
         async with self.lock:
-            if self.cached is None or time.monotonic() - self.captured_monotonic >= 10:
+            # A page that bound another publication never reuses this capture: its live
+            # freshness must describe the bytes that page serves. Polls keep the 10 s budget.
+            other = summary is not _SUMMARY_UNSET and _publication(summary) != _publication(
+                self.cached_summary
+            )
+            if self.cached is None or other or time.monotonic() - self.captured_monotonic >= 10:
                 self.cached = await self.capture(summary)
                 self.captured_monotonic = time.monotonic()
             return self.cached

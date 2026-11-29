@@ -379,7 +379,7 @@ const cases = {
     assert.deepEqual(seen, []);
     f.doc.activeElement = null;
     f.doc.dispatchEvent(new Event('focusout'));
-    await tick();
+    await f.advance(0);
     assert.deepEqual(seen, [newer]);
     await f.advance(10_000);
     f.calls[2].resolve({type: 'opaqueredirect', status: 0});
@@ -419,7 +419,7 @@ const cases = {
     assert.equal(f.frames.length, 1);
     f.doc.activeElement = null;
     f.doc.dispatchEvent(new Event('focusout'));
-    await tick();
+    await f.advance(0);
     assert.equal(f.frames.length, 2);
     assert.deepEqual(f.beforeApply[1], held);
     assert.equal(f.percent.textContent, '93');

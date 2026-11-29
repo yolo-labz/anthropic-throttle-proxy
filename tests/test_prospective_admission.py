@@ -8,6 +8,7 @@ import asyncio
 import json
 import threading
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -481,3 +482,34 @@ async def test_expired_unsent_rollback_does_not_fault_other_admission(owners):
             ticket.handoff()
     assert not owner.faulted
     assert (await dispatch(owner)).seq == 2
+
+
+async def test_permit_is_released_before_the_waiter_resumes_on_a_finished_future(
+    tmp_path, monkeypatch
+):
+    """CPython 3.13.13/3.14.10 asyncio may complete an executor future before it returns.
+
+    _chain_future sets the loop future synchronously when the worker already
+    finished. Its permit-release callback is then only queued, and awaiting the
+    finished future does not yield. Force that ordering on every interpreter.
+    """
+
+    def finished_first(self, action, *args):
+        done = self._loop.create_future()
+        try:
+            done.set_result(self._executor.submit(self._run, partial(action, *args)).result())
+        except Exception as exc:
+            done.set_exception(exc)
+        return done
+
+    monkeypatch.setattr(PersistenceOwner, "_submit", finished_first)
+    owner = PersistenceOwner([scope_at(tmp_path)], max_pending=1, wait_timeout=SETTLE_WAIT_S)
+    try:
+        await owner.start()
+        assert owner.pending == 0
+        assert await owner.snapshot(KEY) == {"requests": 0, "tokens": 0}
+        async with owner.reserve(KEY, 50, 50) as ticket:
+            ticket.handoff()
+        assert owner.pending == 0
+    finally:
+        await owner.aclose()

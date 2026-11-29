@@ -176,9 +176,23 @@ class PersistenceOwner:
     async def _wait(self, future):
         return await asyncio.wait_for(asyncio.shield(future), self._wait_timeout)
 
-    def _operation_done(self, future: asyncio.Future) -> None:
-        future.exception()  # observe late failures even when the waiter left
+    def _operation(self, action: Callable, *args) -> asyncio.Future:
+        # A completed executor Future may be wrapped synchronously. Public waits
+        # must include loop-side bookkeeping, not just the worker's raw result.
+        completed = self._loop.create_future()
+        future = self._submit(action, *args)
+        future.add_done_callback(partial(self._operation_done, completed))
+        return completed
+
+    def _operation_done(self, completed: asyncio.Future, future: asyncio.Future) -> None:
         self._release()
+        if future.cancelled():
+            completed.cancel()
+        elif (error := future.exception()) is not None:
+            completed.set_exception(error)
+            completed.exception()  # observe late failure after caller cancellation/timeout
+        else:
+            completed.set_result(future.result())
 
     def _load(self) -> None:
         identities: set[object] = set()
@@ -210,8 +224,7 @@ class PersistenceOwner:
         self._available(require_ready=False)
         if self._start_future is None:
             self._claim(require_ready=False)
-            self._start_future = self._submit(self._load)
-            self._start_future.add_done_callback(self._operation_done)
+            self._start_future = self._operation(self._load)
         await self._wait(self._start_future)
         self._available(require_ready=False)
         self._ready = True
@@ -294,9 +307,7 @@ class PersistenceOwner:
         """Copied counters; even expiry pruning stays on the owning worker."""
         self._known_scope(key)
         self._claim()
-        future = self._submit(self._snapshot, key)
-        future.add_done_callback(self._operation_done)
-        return await self._wait(future)
+        return await self._wait(self._operation(self._snapshot, key))
 
     async def _drain(self) -> None:
         await self._idle.wait()

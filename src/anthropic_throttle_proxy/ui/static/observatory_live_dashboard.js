@@ -1,4 +1,5 @@
-import {startObservatoryLive, applyObservatoryLiveRows, flushObservatoryLive} from './observatory_live.js';
+import {startObservatoryLive, applyObservatoryLiveRows, flushObservatoryLive, inspecting,
+  announceObservatoryLive} from './observatory_live.js';
 import {createObservatoryLiveChartRenderer} from './observatory_live_charts.js';
 
 const SECTION = 'data-observatory-live-section';
@@ -85,7 +86,8 @@ function chartPlot(doc, kind, row) {
   const svg = doc.createElementNS(SVG, 'svg');
   svg.setAttribute('viewBox', kind === 'gauge' ? '0 0 120 120' : kind === 'history' ? '0 0 664 142' : '0 0 664 160');
   svg.setAttribute('data-observatory-chart-plot', '');
-  svg.setAttribute('role', 'img');
+  // Only the dial has no focusable children; charts with links must not be role=img.
+  svg.setAttribute('role', kind === 'gauge' ? 'img' : 'group');
   svg.setAttribute('aria-label', row.label ?? 'Request latency distribution');
   svg.setAttribute('class', kind === 'gauge' ? 'ob-live-dynamic-dial' : 'ob-viz__plot');
   if (kind === 'gauge') {
@@ -248,7 +250,7 @@ function paused(root) {
   if (current.searchParams.has('as_of') || current.searchParams.getAll('mode').includes('frozen') ||
       root.getAttribute('data-observatory-live-mode') !== 'live') return true;
   if (!root.isConnected || root.getAttribute('data-observatory-chart-frozen') === 'true' ||
-      doc.visibilityState === 'hidden' || root.contains(doc.activeElement)) return true;
+      doc.visibilityState === 'hidden' || inspecting(root, doc)) return true;
   const selection = doc.getSelection?.();
   if (selection && !selection.isCollapsed &&
       (root.contains(selection.anchorNode) || root.contains(selection.focusNode))) return true;
@@ -261,6 +263,13 @@ function paused(root) {
   return false;
 }
 
+function pauseText(root) {
+  if (root.getAttribute('data-observatory-chart-frozen') === 'true') {
+    return 'Live updates paused. Select Resume live charts to continue.';
+  }
+  return paused(root) ? 'Updates held while you inspect this panel; shown values may be stale.' : null;
+}
+
 export function mountLiveDashboard(root) {
   if (mounted.has(root)) return mounted.get(root);
   const url = new URL(root.ownerDocument.defaultView.location.href);
@@ -270,6 +279,8 @@ export function mountLiveDashboard(root) {
   let latest;
   const resume = root.querySelector('[data-observatory-resume-live]');
   if (resume) resume.hidden = false;
+  const pause = root.querySelector('[data-observatory-pause-live]');
+  if (pause) { pause.hidden = false; pause.setAttribute('aria-pressed', 'false'); }
   const update = payload => {
     latest = payload;
     if (paused(root)) return;
@@ -285,23 +296,34 @@ export function mountLiveDashboard(root) {
   const initial = root.querySelector('[data-observatory-initial-snapshot]');
   if (initial) update(JSON.parse(initial.textContent));
   const stop = startObservatoryLive({root, endpoint: root.getAttribute('data-observatory-live-endpoint'),
-    onSnapshot: update, managedValueUpdates: true, canUpdate: () => !paused(root)});
+    onSnapshot: update, managedValueUpdates: true, canUpdate: () => !paused(root),
+    describePause: () => pauseText(root)});
+  const pauseUpdates = () => {
+    // aria-pressed makes this a toggle: a second activation releases the pause.
+    if (pause?.getAttribute('aria-pressed') === 'true') return resumeUpdates();
+    root.setAttribute('data-observatory-chart-frozen', 'true');
+    pause?.setAttribute('aria-pressed', 'true');
+    announceObservatoryLive(root);
+  };
   const resumeUpdates = () => {
     const win = root.ownerDocument.defaultView;
     const current = new URL(win.location.href);
     current.hash = '';
     win.history.replaceState(win.history.state, '', current.href);
     root.removeAttribute('data-observatory-chart-frozen');
+    pause?.setAttribute('aria-pressed', 'false');
     const selection = root.ownerDocument.getSelection?.();
     if (selection && !selection.isCollapsed &&
         (root.contains(selection.anchorNode) || root.contains(selection.focusNode))) selection.removeAllRanges();
-    resume?.blur();
     if (!flushObservatoryLive(root) && latest) update(latest);
+    announceObservatoryLive(root);
   };
   resume?.addEventListener('click', resumeUpdates);
+  pause?.addEventListener('click', pauseUpdates);
   const unmount = () => {
     stop();
     resume?.removeEventListener('click', resumeUpdates);
+    pause?.removeEventListener('click', pauseUpdates);
     mounted.delete(root);
   };
   mounted.set(root, unmount);

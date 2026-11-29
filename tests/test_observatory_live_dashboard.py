@@ -325,7 +325,7 @@ const cases = {
     await nextPoll(f, newerSubscription());
     assert.equal(cells(exact)[1], '90'); assert.equal(f.doc.activeElement, exact);
     assert.match(detail(ac, 'delta').textContent, /\+1 /);
-    f.doc.activeElement = null; f.doc.dispatchEvent(new Event('focusout')); await tick();
+    f.doc.activeElement = null; f.doc.dispatchEvent(new Event('focusout')); await f.advance(0);
     assert.equal(cells(exact)[1], '93'); assert.equal(row(ac, 'used_percent'), exact);
     assert.match(detail(ac, 'delta').textContent, /\+3 /);
     assert.equal(f.calls.length, 2, 'focus release flushes the accepted pending snapshot');

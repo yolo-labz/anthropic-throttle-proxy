@@ -1,4 +1,8 @@
 // Pure rendering callback for N21's existing poller. No collection or scheduling.
+// Same rule as observatory_live.js; this module stays import-free for standalone use.
+const LIVE_CONTROLS = '[data-observatory-resume-live],[data-observatory-pause-live]';
+const inspecting = (root, doc) => root.contains(doc.activeElement) &&
+  !doc.activeElement.matches?.(LIVE_CONTROLS);
 const NS = 'http://www.w3.org/2000/svg';
 const PREFIX = 'data-observatory-chart-';
 const CHART = 'data-observatory-live-chart';
@@ -149,7 +153,7 @@ function pauseReason(root) {
   const page = new URL(win?.location?.href ?? 'https://invalid.local/');
   if (page.searchParams.has('as_of') || page.searchParams.getAll('mode').includes('frozen')) return 'frozen';
   if (doc.visibilityState === 'hidden') return 'hidden';
-  if (root.contains(doc.activeElement)) return 'focused-inspection';
+  if (inspecting(root, doc)) return 'focused-inspection';
   const selection = doc.getSelection?.();
   if (selection && !selection.isCollapsed &&
       (root.contains(selection.anchorNode) || root.contains(selection.focusNode))) return 'selected-text';
@@ -355,21 +359,56 @@ function paintGauge(binding, model, ids) {
   });
 }
 
+// 24 CSS px at the 510px minimum width of the 664-unit live plots (SPACING-CONTRACT-v1).
+const HIT = 32;
+
 function paintHistory(binding, model, ids, row) {
-  const {plot} = binding;
+  const {plot} = binding, doc = plot.ownerDocument;
   attrs(plot, {viewBox: '0 0 664 142', role: 'group'});
-  reconcile(layer(plot, 'marks'), model.marks, point => {
-    const link = make(plot.ownerDocument, 'a', {tabindex: 0, class: 'ob-viz__inspect'}, true);
-    link.append(make(plot.ownerDocument, 'circle', {r: 4, stroke: 'currentColor'}, true));
+  // Marks closer than one target: per-point links stay for screen readers but are not
+  // keyboard or pointer targets; one link per aggregation bin replaces them.
+  const dense = model.marks.some((point, i) => i > 0 && point.x - model.marks[i - 1].x < HIT);
+  reconcile(layer(plot, 'marks'), model.marks, () => {
+    const link = make(doc, 'a', {class: 'ob-viz__inspect'}, true);
+    link.append(make(doc, 'circle', {r: 4, stroke: 'currentColor'}, true));
     return link;
   }, (link, point) => {
     const label = row.label + ' (' + row.unit + '): ' + point.value + ' at ' + utc(point.ts);
-    attrs(link, {href: '#' + ids.get(point.id), 'aria-label': label});
+    attrs(link, {href: '#' + ids.get(point.id), 'aria-label': label, tabindex: dense ? -1 : 0,
+      class: 'ob-viz__inspect' + (dense ? ' ob-viz__inspect--passive' : '')});
     const mark = link.querySelector('circle');
     if (!mark) throw new Error('History marks require a circle.');
     attrs(mark, {cx: point.x, cy: point.y, fill: point.number === 0 ? 'none' : 'currentColor',
       class: 'ob-viz__mark ob-viz--current' + (point.number === 0 ? ' ob-viz--zero' : '')});
+    let hit = link.querySelector('[' + PREFIX + 'hit]');
+    if (!hit) {
+      hit = make(doc, 'rect', {[PREFIX + 'hit']: '', class: 'ob-viz__hit'}, true);
+      link.append(hit);
+    }
+    attrs(hit, {x: point.x - HIT / 2, y: point.y - HIT / 2, width: HIT, height: HIT});
   });
+  const span = BOUNDS.right - BOUNDS.left, count = Math.floor(span / HIT), width = span / count;
+  const groups = new Map();
+  if (dense) {
+    for (const point of model.marks) {
+      const k = Math.min(count - 1, Math.floor((point.x - BOUNDS.left) / width));
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(point);
+    }
+  }
+  reconcile(layer(plot, 'bins'), [...groups].map(([k, members]) => ({id: 'bin-' + k, k, members})),
+    () => {
+      const link = make(doc, 'a', {tabindex: 0, class: 'ob-viz__inspect'}, true);
+      link.append(make(doc, 'rect', {[PREFIX + 'hit']: '', class: 'ob-viz__hit'}, true));
+      return link;
+    }, (link, bin) => {
+      const first = bin.members[0], last = bin.members.at(-1);
+      attrs(link, {href: '#' + ids.get(first.id), 'aria-label': row.label + ' (' + row.unit + '): ' +
+        bin.members.length + ' observation' + (bin.members.length === 1 ? '' : 's') + ' from ' +
+        utc(first.ts) + ' to ' + utc(last.ts) + '; latest ' + last.value});
+      attrs(link.querySelector('[' + PREFIX + 'hit]'), {x: BOUNDS.left + bin.k * width,
+        y: BOUNDS.top, width, height: BOUNDS.bottom - BOUNDS.top});
+    });
   reconcile(layer(plot, 'gaps'), model.gaps, () => make(plot.ownerDocument, 'line', {
     stroke: 'currentColor', 'stroke-dasharray': '4 3', class: 'ob-viz--gap'}, true), (line, point) => {
     attrs(line, {x1: point.x, x2: point.x, y1: BOUNDS.top, y2: BOUNDS.bottom,
@@ -384,7 +423,7 @@ function paintLatency(binding, model, ids) {
   attrs(plot, {viewBox: '0 0 664 160', role: 'group'});
   reconcile(layer(plot, 'marks'), model.bars, () => {
     const link = make(plot.ownerDocument, 'a', {tabindex: 0, class: 'ob-viz__inspect'}, true);
-    link.append(make(plot.ownerDocument, 'rect', {fill: 'currentColor'}, true));
+    link.append(make(plot.ownerDocument, 'rect', {fill: 'currentColor', class: 'ob-viz__mark'}, true));
     return link;
   }, (link, bin) => {
     attrs(link, {href: '#' + ids.get(bin.id), 'aria-label':
@@ -392,7 +431,14 @@ function paintLatency(binding, model, ids) {
     const rect = link.querySelector('rect');
     if (!rect) throw new Error('Latency marks require a rectangle.');
     attrs(rect, {x: bin.x, y: 108 - bin.height, width: bin.width, height: bin.height,
-      'data-observatory-chart-count': bin.value});
+      'data-observatory-chart-count': bin.value, class: 'ob-viz__mark'});
+    // Full-column hit area: visible focus ring and a stable target even for a zero bar.
+    let hit = link.querySelector('[' + PREFIX + 'hit]');
+    if (!hit) {
+      hit = make(plot.ownerDocument, 'rect', {[PREFIX + 'hit']: '', class: 'ob-viz__hit'}, true);
+      link.append(hit);
+    }
+    attrs(hit, {x: bin.x, y: BOUNDS.top, width: bin.width, height: BOUNDS.bottom - BOUNDS.top});
   });
 }
 

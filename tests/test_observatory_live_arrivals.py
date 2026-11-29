@@ -119,7 +119,7 @@ const arrivalCases = {
     assert.equal(f.doc.activeElement, first);
     assert.equal(f.exact.children.length, 1); assert.equal(f.sources.children.length, 1);
     assert.equal(chart(f.root, b.key), undefined);
-    first.blur(); await tick();
+    first.blur(); await f.advance(0);
     assert.equal(f.exact.children.length, 2); assert.equal(f.sources.children.length, 2);
     assert.ok(chart(f.root, b.key)); assert.ok(sourceNode(f.sources, b));
     assert.equal(f.calls.length, 2, 'resume uses the already accepted snapshot');

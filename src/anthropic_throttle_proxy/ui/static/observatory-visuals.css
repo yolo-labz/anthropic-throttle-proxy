@@ -278,9 +278,32 @@
 .ob-live-panel [data-observatory-live-state="unknown"] .ob-live-dial { color: var(--ctp-overlay0); }
 .ob-live-panel [data-observatory-live-chart="history"] [data-observatory-chart-plot],
 .ob-live-panel [data-observatory-live-chart="latency"] [data-observatory-chart-plot] { width: 100%; min-width: 510px; color: var(--ctp-teal); }
+/* Live ob-viz__plot plots never shrink below 510px (32 of 664 units = 24px), whatever the
+   root font, and keep any larger minimum or px floor they already have. Specificity (0,5,1)
+   beats the generic plot minimum. Plots without ob-viz__plot keep min-width: 510px above. */
+.ob-live-panel [data-observatory-live-chart] .ob-viz__scroller svg.ob-viz__plot[data-observatory-chart-plot] {
+  min-inline-size: max(var(--ob-viz-plot-min, 34rem), var(--ob-viz-plot-floor, 510px), 510px);
+}
 .ob-live-panel [data-observatory-chart-marks] { color: var(--ctp-teal); }
 .ob-live-panel [data-observatory-chart-gaps] { color: var(--ctp-overlay1); }
 .ob-live-dynamic-dial { width: 120px; height: 120px; }
+
+/* Chart links: transparent hit area drawn last; its stroke is the focus ring. */
+.ob-viz svg .ob-viz__hit { fill: transparent; stroke: none; pointer-events: all; }
+.ob-viz svg .ob-viz__inspect:is(:hover, :focus-visible) > .ob-viz__hit {
+  stroke: var(--ctp-sky);
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+/* Dense per-point links remain readable but are not pointer targets (bins are). */
+.ob-viz svg .ob-viz__inspect--passive,
+.ob-viz svg .ob-viz__inspect--passive > .ob-viz__hit { pointer-events: none; }
+.ob-viz a.ob-viz__inspect:not(svg *):not(:has(svg)) {
+  display: inline-block;
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  line-height: 24px;
+}
 @media (max-width: 380px) {
   .ob-live-card { padding: 1rem; }
   .ob-live-dial-row { grid-template-columns: 104px minmax(0,1fr); gap: .7rem; }

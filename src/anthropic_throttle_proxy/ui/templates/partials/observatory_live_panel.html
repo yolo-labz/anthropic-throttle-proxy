@@ -88,7 +88,7 @@
     <h2 class="ob-viz__title" id="{{ live_panel.id }}-title">Usage now</h2>
     {% if live_panel.available %}
     <p class="ob-viz__meta">Payload observed <span data-observatory-envelope-observed>{{ live_panel.observed_at.label if live_panel.observed_at else 'Not supplied' }}</span>. Each reading keeps its own clock and scope.</p>
-    <p><span data-observatory-live-status role="status">Showing server snapshot</span> <button type="button" data-observatory-resume-live hidden>Resume live charts</button> · <a href="#{{ live_panel.id }}-exact">Inspect exact live values</a></p>
+    <p><span data-observatory-live-status role="status">Showing server snapshot</span> <button type="button" data-observatory-pause-live aria-pressed="false" hidden>Pause live updates</button> <button type="button" data-observatory-resume-live hidden>Resume live charts</button> · <a href="#{{ live_panel.id }}-exact">Inspect exact live values</a></p>
     {% else %}<p>Live observations unavailable. No supported live payload was supplied.</p>{% endif %}
   </header>
   {% if live_panel.available %}

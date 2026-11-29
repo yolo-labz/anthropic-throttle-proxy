@@ -22,6 +22,10 @@ const STATES = new Set(['measured', 'unknown', 'stale', 'error', 'unavailable', 
 const KINDS = new Set(['gauge', 'counter', 'rate', 'ratio', 'duration', 'count']);
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const active = new WeakMap();
+// Live controls stay focused after activation; they are not an inspected value.
+export const LIVE_CONTROLS = '[data-observatory-resume-live],[data-observatory-pause-live]';
+export const inspecting = (root, doc) => root.contains(doc.activeElement) &&
+  !doc.activeElement.matches?.(LIVE_CONTROLS);
 const noop = () => undefined;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = value => typeof value === 'string' && value.trim() !== '';
@@ -191,6 +195,10 @@ export function applyObservatoryLiveRows(root, payload) {
 /** Deliver the newest queued snapshot when the existing client permits updates.
  *  This never starts a request or creates a second client. False means no delivery.
  */
+export function announceObservatoryLive(root) {
+  active.get(root)?.announce();
+}
+
 export function flushObservatoryLive(root) {
   return active.get(root)?.flush() ?? false;
 }
@@ -217,7 +225,9 @@ export function startObservatoryLive(options = {}) {
   let onSnapshot = options.onSnapshot;
   let managedValueUpdates = options.managedValueUpdates === true;
   let canUpdate = options.canUpdate;
+  let describePause = options.describePause;
   let stopped = false, suspended = false, inFlight, pollTimer, clockTimer, deadline, pending;
+  let settleTimer;
   let serverEpoch, serverReceivedAt;
   let nextAt = 0, backoff = INTERVAL;
   let connection = 'connecting';
@@ -235,11 +245,19 @@ export function startObservatoryLive(options = {}) {
 
   function showState(state, text) {
     if (root.getAttribute(STATE) !== state) root.setAttribute(STATE, state);
-    for (const status of root.querySelectorAll(STATUS)) setText(status, text);
+    let held = null;
+    if (state === 'connected' || state === 'stale') {
+      try { held = typeof describePause === 'function' ? describePause() : null; }
+      catch { held = null; }
+    }
+    // setText writes only on change, so a steady pause is announced once.
+    const shown = held ? text + ' ' + held : text;
+    for (const status of root.querySelectorAll(STATUS)) setText(status, shown);
   }
+  const announce = () => { if (allowed() && visible()) showState(connection, message); };
 
   function flushGraph() {
-    if (!allowed() || !visible() || !mayUpdate() || root.contains(doc.activeElement)) return false;
+    if (!allowed() || !visible() || !mayUpdate() || inspecting(root, doc)) return false;
     const snapshot = pending;
     if (snapshot) {
       pending = undefined;
@@ -248,7 +266,18 @@ export function startObservatoryLive(options = {}) {
     clock();
     return Boolean(snapshot);
   }
-  const focusout = () => queueMicrotask(flushGraph);
+  // Browsers report <body> as active during focusout and run microtasks before focusin.
+  // Judge the hold (announcement and delivery) only after focus settles: on focusin, or
+  // in the next task when focus left for nowhere. A move inside the panel keeps the hold.
+  const settle = () => { announce(); flushGraph(); };
+  const focusout = () => {
+    win.clearTimeout(settleTimer);
+    settleTimer = win.setTimeout(settle, 0);
+  };
+  const focusin = () => {
+    win.clearTimeout(settleTimer);
+    queueMicrotask(settle);
+  };
 
   function clock() {
     win.clearTimeout(clockTimer);
@@ -347,19 +376,22 @@ export function startObservatoryLive(options = {}) {
     win.clearTimeout(pollTimer);
     win.clearTimeout(clockTimer);
     win.clearTimeout(deadline);
+    win.clearTimeout(settleTimer);
     inFlight?.abort();
     doc.removeEventListener('visibilitychange', visibility);
     win.removeEventListener('pagehide', hidePage);
     win.removeEventListener('pageshow', showPage);
     win.removeEventListener('popstate', visibility);
     doc.removeEventListener('focusout', focusout);
+    doc.removeEventListener('focusin', focusin);
     if (!inFlight) active.delete(root);
   }
 
-  active.set(root, {stop, flush: flushGraph, setRenderer: next => {
+  active.set(root, {stop, announce, flush: flushGraph, setRenderer: next => {
     if (typeof next.onSnapshot === 'function') onSnapshot = next.onSnapshot;
     if (Object.hasOwn(next, 'managedValueUpdates')) managedValueUpdates = next.managedValueUpdates === true;
     if (Object.hasOwn(next, 'canUpdate')) canUpdate = next.canUpdate;
+    if (Object.hasOwn(next, 'describePause')) describePause = next.describePause;
     clock();
     if (pending) queueMicrotask(flushGraph);
   }});
@@ -368,6 +400,7 @@ export function startObservatoryLive(options = {}) {
   win.addEventListener('pageshow', showPage);
   win.addEventListener('popstate', visibility);
   doc.addEventListener('focusout', focusout);
+  doc.addEventListener('focusin', focusin);
   visibility();
   return stop;
 }
