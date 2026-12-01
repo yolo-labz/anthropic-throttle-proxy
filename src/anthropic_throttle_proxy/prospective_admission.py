@@ -174,7 +174,12 @@ class PersistenceOwner:
             return failed  # normal completion/cleanup still releases the permit
 
     async def _wait(self, future):
-        return await asyncio.wait_for(asyncio.shield(future), self._wait_timeout)
+        # Wait without cancelling the owned future or creating a shield proxy
+        # whose late exception can escape after the public waiter abandons it.
+        done, _ = await asyncio.wait((future,), timeout=self._wait_timeout)
+        if not done:
+            raise TimeoutError
+        return future.result()
 
     def _operation(self, action: Callable, *args) -> asyncio.Future:
         # A completed executor Future may be wrapped synchronously. Public waits

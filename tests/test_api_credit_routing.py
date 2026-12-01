@@ -280,3 +280,9 @@ async def test_health_reports_ceiling_and_window_spend(funded, monkeypatch):
     assert body["usd_ceiling"] == 10.0
     assert body["usd_window_s"] == WINDOW
     assert body["usd_window_spend"] == 2.5
+
+
+def test_owned_anthropic_key_refuses_header_only_positive_wallet(funded):
+    account, write, _ = funded
+    write(account | {"source": "provider-headers"})
+    assert proxy._api_key_candidate(MODEL) is None

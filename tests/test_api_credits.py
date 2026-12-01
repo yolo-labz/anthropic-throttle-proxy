@@ -142,3 +142,21 @@ def test_report_reader_adds_api_accounts_without_changing_subscription(tmp_path,
         generated == "2026-11-08T16:59:00Z"
     )
     assert result["lanes"] == []
+
+
+def test_anthropic_rate_headers_do_not_establish_promotional_funding():
+    item = record()
+    item["provider"] = "anthropic"
+    item["source"] = "provider-headers"
+    row = account(item)
+    assert row["credit"]["status"] == "unknown"
+    assert row["credit"]["remaining"] is None
+    assert row["authorized"] is False
+    assert not capacity_for(row, "gpt-example", "fleet")
+    assert row["rateLimits"][0]["rpmRemaining"] == 5
+
+
+def test_openai_header_receipt_behavior_unchanged():
+    item = record()
+    item["source"] = "provider-headers"
+    assert capacity_for(account(item), "gpt-example", "fleet")

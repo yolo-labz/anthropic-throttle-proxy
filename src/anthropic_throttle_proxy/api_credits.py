@@ -86,6 +86,12 @@ def normalize(raw: Any, now: float, *, report_stale: bool = False) -> dict[str, 
         status = status if status in ("available", "pending", "unknown", "refused") else "unknown"
         if not valid or (status == "available" and amount is None):
             status = "unknown"
+        # A successful rate-limited request does not establish the remaining
+        # promotional grant. Keep rate evidence, but never authorize the owned
+        # Anthropic key from an observation of provider headers alone.
+        header_only = item["provider"] == "anthropic" and fields["source"] == "provider-headers"
+        if header_only and status == "available":
+            status = "unknown"
         if credit.get("expiresAt") is not None and credit_expiry is None:
             status = "unknown"
         elif credit_expiry is not None and credit_expiry <= now:
@@ -125,7 +131,9 @@ def normalize(raw: Any, now: float, *, report_stale: bool = False) -> dict[str, 
                     if isinstance(spend.get("enforced"), bool)
                     else None,
                 },
-                "authorized": bool(valid and fresh and item.get("authorized") is True),
+                "authorized": bool(
+                    valid and fresh and not header_only and item.get("authorized") is True
+                ),
             }
         )
     return result
