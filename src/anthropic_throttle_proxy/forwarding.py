@@ -34,7 +34,7 @@ from .routing import fit_chat_completions_body, lane_body_for_attempt, normalize
 record_loaded_module(__file__)
 
 
-def _prospective_reservation(request: web.Request, body: bytes | None):
+def _prospective_reservation(request: web.Request, body: bytes | None, *, headers=None, url=None):
     """T003 reservation seam plumbing: generation attempts only.
 
     Returns the #297 bridge's ``runtime.reserve(selected, final_body)`` context
@@ -43,6 +43,19 @@ def _prospective_reservation(request: web.Request, body: bytes | None):
     runtime decides whether a POST body is accountable. Owner, ledger
     and policy all live in ``prospective_runtime`` (#297); no parallel runtime.
     """
+    if config.PROMOTIONAL_CREDIT_ONLY:
+        from .credit_egress import owned_reservation
+
+        owned = owned_reservation(
+            prospective_runtime.get_runtime(request),
+            prospective_runtime.get_selected_dispatch(request),
+            method=request.method,
+            url=url,
+            headers=headers,
+            body=body,
+        )
+        if owned is not None:
+            return owned
     if request.method != "POST":
         return contextlib.nullcontext(None)
     return prospective_runtime.get_runtime(request).reserve(
@@ -506,7 +519,7 @@ async def _forward_once(
         # keep the debt. LocalProspectiveRefusal propagates untouched — the
         # caller catches it OUTSIDE, before provider retry/AIMD handling — and
         # transport exceptions below are never translated into local policy.
-        async with _prospective_reservation(request, body) as permit:
+        async with _prospective_reservation(request, body, headers=headers, url=url) as permit:
             with calibration_attempt(permit) as calibration:
                 if permit is not None:
                     permit.handoff()

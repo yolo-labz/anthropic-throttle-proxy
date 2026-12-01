@@ -12,9 +12,15 @@ import os
 
 from aiohttp import web
 
+from . import config
+from .credit_admission import GrantAdmission
 from .prospective_admission import OwnerFaulted
 from .prospective_config import acquire_custody, runtime_settings
 from .prospective_runtime import RUNTIME_KEY, ProspectiveRuntime
+
+# Only the authenticated composition root may set this before app startup.
+# No environment manifest or caller header is treated as grant authority.
+MONETARY_GUARD_KEY = web.AppKey("verified_monetary_guard", GrantAdmission)
 
 _CUSTODY_KEY = web.AppKey("prospective_file_custody", io.IOBase)
 _UNDRAINED_CUSTODY: list[io.IOBase] = []
@@ -23,18 +29,57 @@ _UNDRAINED_CUSTODY: list[io.IOBase] = []
 async def prospective_context(app: web.Application):
     """Install FIRST: aiohttp tears cleanup contexts down in reverse order."""
     mode = os.environ.get("THROTTLE_PROSPECTIVE_MODE", "off")
-    if mode == "off":
+    guard = app.get(MONETARY_GUARD_KEY)
+    if (
+        guard is None
+        and config.PROMOTIONAL_CREDIT_ONLY
+        and config.API_KEY_ROUTING_MODE in {"prefer", "overflow"}
+    ):
+        from .credit_manifest import load_systemd_guard
+
+        guard = await asyncio.to_thread(load_systemd_guard)
+        app[MONETARY_GUARD_KEY] = guard
+    if guard is not None and not isinstance(guard, GrantAdmission):
+        raise ValueError("explicit GrantAdmission required")
+    if config.PROMOTIONAL_CREDIT_ONLY and config.API_KEY_ROUTING_MODE in {"prefer", "overflow"}:
+        # The normal executable must NOT start a positive promotional route
+        # using the old rolling-spend check alone. A verified composition root
+        # must supply the app's existing guard, never infer authority from
+        # caller headers, labels, or an environment path to an arbitrary receipt.
+        scope = guard.scope if guard is not None else None
+        if (
+            scope is None
+            or not scope.credential_sha256
+            or not scope.api_version
+            or scope.credential_source != config.API_KEY_LABEL
+            or scope.account != config.API_KEY_ACCOUNT_ID
+            or scope.workspace != config.API_KEY_WORKSPACE_ID
+            or scope.endpoint != config.UPSTREAM
+            or not config.API_KEY_FILE
+        ):
+            raise ValueError("promotional route requires an explicitly bound app grant")
+    if mode == "off" and guard is None:
         yield
+        return
+    if RUNTIME_KEY in app:
+        raise ValueError("prospective runtime already attached")
+    if mode == "off":
+        # Monetary enforcement is independent of the optional token-budget mode.
+        runtime = ProspectiveRuntime(monetary_guard=guard)
+        app[RUNTIME_KEY] = runtime
+        await runtime.start()
+        try:
+            yield
+        finally:
+            await runtime.aclose()
         return
     if mode not in {"observe", "strict"}:
         raise ValueError("THROTTLE_PROSPECTIVE_MODE must be off, observe or strict")
-    if RUNTIME_KEY in app:
-        raise ValueError("prospective runtime already attached")
     path = os.environ.get("THROTTLE_PROSPECTIVE_CONFIG", "")
     if not path:
         raise ValueError("enabled prospective admission requires an explicit manifest")
     settings, directory = await asyncio.to_thread(runtime_settings, path, mode)
-    runtime = ProspectiveRuntime(**settings)
+    runtime = ProspectiveRuntime(**settings, monetary_guard=guard)
     # Pre-listener, nonblocking lock acquisition. No live request performs file
     # operations here; retained app custody also survives a cancelled cleanup.
     handle = acquire_custody(directory, settings["scopes"])

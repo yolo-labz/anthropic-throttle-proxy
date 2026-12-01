@@ -580,6 +580,8 @@ ACCOUNT_ROUTING_MODE = (
 # store. ``prefer`` sends /v1/messages to the API key first (OAuth accounts stay
 # fallback); ``overflow`` uses it only after the configured OAuth router cannot
 # find a usable account. Empty file path or "off" keeps the feature disabled.
+# Explicit promo-only gate, set before any grant-backed routing is enabled.
+PROMOTIONAL_CREDIT_ONLY = os.environ.get("THROTTLE_PROMOTIONAL_CREDIT_ONLY", "0") == "1"
 API_KEY_FILE = os.environ.get("THROTTLE_API_KEY_FILE", "").strip()
 _API_KEY_ROUTING_MODE = os.environ.get("THROTTLE_API_KEY_ROUTING", "off").strip().lower()
 API_KEY_ROUTING_MODE = (

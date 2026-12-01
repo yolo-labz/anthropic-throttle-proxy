@@ -12,6 +12,7 @@ uncalibrated; this module does not authorize activation or guarantee vendor TPM.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
@@ -21,6 +22,8 @@ from types import MappingProxyType
 
 from aiohttp import web
 
+from .credit_admission import GrantAdmission
+from .credit_cycle import CreditRefusal
 from .ledger import _pos_int, _valid_time
 from .metrics import M_PROSPECTIVE_OBSERVATIONS, M_PROSPECTIVE_REFUSALS
 from .prospective import account_request
@@ -120,7 +123,21 @@ class ProspectiveRuntime(_OffRuntime):
         wait_timeout: float | None = None,
         budget_label: str | None = None,
         retry_after_s: int | None = None,
+        monetary_guard: GrantAdmission | None = None,
     ) -> None:
+        if monetary_guard is not None and not isinstance(monetary_guard, GrantAdmission):
+            raise ValueError("explicit GrantAdmission required")
+        self._monetary_guard = monetary_guard
+        self._money_closed = False
+        self._monetary_policy = (
+            ProspectiveRefusal(
+                RefusalReason.UNKNOWN,
+                60 if retry_after_s is None else retry_after_s,
+                "credit-grant" if budget_label is None else budget_label,
+            )
+            if monetary_guard is not None
+            else None
+        )
         if mode not in ("off", "observe", "strict"):
             raise ValueError("mode must be off, observe or strict")
         self._mode = mode
@@ -210,9 +227,61 @@ class ProspectiveRuntime(_OffRuntime):
 
     def reserve(self, selected: SelectedDispatch | None, final_body: bytes | None):
         """Generation-only boundary; caller has ALREADY shaped and paced."""
+        if self._monetary_guard is not None and self._monetary_guard.applies(selected):
+            if self._money_closed:
+                raise self._money_refusal()
+            return self._reserve_with_money(selected, final_body)
         if self.mode == "off":
             return _OFF_CONTEXT
         return self._reserve(selected, final_body)
+
+    def reserve_owned_credit(self, selected, final_body, *, credential_sha256, api_version):
+        """Require actual wire credential proof before reusing the monetary permit."""
+        guard = self._monetary_guard
+        if (
+            guard is None
+            or self._money_closed
+            or not guard.applies(selected)
+            or guard.scope.credential_sha256 is None
+            or not isinstance(credential_sha256, str)
+            or not hmac.compare_digest(guard.scope.credential_sha256, credential_sha256)
+            or guard.scope.api_version != api_version
+        ):
+            raise LocalProspectiveRefusal(
+                ProspectiveRefusal(RefusalReason.UNKNOWN, 60, "credit-grant")
+            )
+        return self._reserve_with_money(selected, final_body)
+
+    def _money_refusal(self):
+        return LocalProspectiveRefusal(self._monetary_policy)
+
+    @asynccontextmanager
+    async def _reserve_with_money(self, selected, body):
+        if self._money_closed:
+            raise self._money_refusal()
+        # Acquire the monetary grant before entering the existing token owner.
+        # Every ordinary/SSE retry reaches this same app-owned bridge.
+        try:
+            async with self._monetary_guard.reserve(selected, body) as money:
+                context = _OFF_CONTEXT if self.mode == "off" else self._reserve(selected, body)
+                async with context as token:
+
+                    def handoff():
+                        if self._money_closed:
+                            raise self._money_refusal()
+                        try:
+                            money.handoff()
+                        except CreditRefusal as exc:
+                            raise self._money_refusal() from exc
+                        token.handoff()
+
+                    permit = DispatchPermit(handoff, getattr(token, "calibration", None))
+                    try:
+                        yield permit
+                    finally:
+                        permit._active = False
+        except CreditRefusal as exc:
+            raise self._money_refusal() from exc
 
     @asynccontextmanager
     async def _reserve(self, selected, body):
@@ -311,6 +380,7 @@ class ProspectiveRuntime(_OffRuntime):
         return dict(self._counts)
 
     async def aclose(self) -> None:
+        self._money_closed = True
         if self.mode == "off":
             return
         self._closing = True

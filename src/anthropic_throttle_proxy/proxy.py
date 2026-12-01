@@ -4178,7 +4178,18 @@ async def _forward_once_into_sse(
         # OUT of this seam (outside the transport try, so it can never be
         # misread as a network error) and is classified by the caller before
         # any provider retry/AIMD handling.
-        async with runtime.reserve(selected, body) as permit:
+        from .credit_egress import owned_reservation
+
+        owned = owned_reservation(
+            runtime,
+            selected,
+            method=request.method,
+            url=url,
+            headers=headers,
+            body=body,
+        )
+        context = runtime.reserve(selected, body) if owned is None else owned
+        async with context as permit:
             with calibration_attempt(permit) as calibration:
                 permit.handoff()
                 try:
@@ -7879,6 +7890,9 @@ async def _post_internal_probe_headers(prospective, url, headers, payload, clien
     """Reserve the serialized body once, then retain sent debt through the reply."""
     final_bytes = json.dumps(payload).encode()
     probe = prospective or ProbeProspective(None, _unconfigured_probe_dispatch())
+    from .credit_egress import reject_owned_probe
+
+    reject_owned_probe(probe.selected, headers)
     async with (
         aiohttp.ClientSession(timeout=client_timeout) as session,
         probe.reserve(final_bytes) as permit,
