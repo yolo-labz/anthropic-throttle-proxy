@@ -11,8 +11,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import secrets
 import stat
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -44,9 +44,23 @@ def _binding(account, workspace, grant):
     return {"account": account, "workspace": workspace, "grant": grant}
 
 
+def _private_regular(info):
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_nlink != 1
+        or info.st_mode & 0o077
+    ):
+        raise CreditRefusal("ledger custody mismatch")
+
+
 def _read(path):
     try:
-        with path.open("rb") as f:
+        path.check()
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=path.dirfd)
+        with os.fdopen(fd, "rb") as f:
+            _private_regular(os.fstat(f.fileno()))
+            path.read_identity = _identity_of(os.fstat(f.fileno()))
             raw = f.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise CreditRefusal("oversized ledger")
@@ -80,40 +94,147 @@ def _read(path):
     return d
 
 
+def _identity_of(info):
+    return info.st_dev, info.st_ino
+
+
+def _open_parent(parent):
+    # Walk every component without following links, including intermediate ones.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags)
+    try:
+        for component in parent.parts[1:]:
+            if component in ("", ".", ".."):
+                raise CreditRefusal("ambiguous state directory")
+            next_fd = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise CreditRefusal("owned state directory custody mismatch")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class _Anchored:
+    def __init__(self, parent, name, dirfd, lockfd):
+        self.parent = parent
+        self.name = name
+        self.dirfd = dirfd
+        self.lockfd = lockfd
+        self.lock_name = name + ".lock"
+        self.read_identity = None
+
+    def check(self):
+        try:
+            current = _open_parent(self.parent)
+            try:
+                if _identity_of(os.fstat(current)) != _identity_of(os.fstat(self.dirfd)):
+                    raise CreditRefusal("state directory identity changed")
+            finally:
+                os.close(current)
+            held = os.fstat(self.lockfd)
+            live = os.stat(self.lock_name, dir_fd=self.dirfd, follow_symlinks=False)
+            _private_regular(held)
+            _private_regular(live)
+            if _identity_of(live) != _identity_of(held):
+                raise CreditRefusal("ledger lock identity changed")
+        except OSError as e:
+            raise CreditRefusal("unavailable ledger custody") from e
+
+    def entry(self):
+        try:
+            return os.stat(self.name, dir_fd=self.dirfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+
+    def exists(self):
+        self.check()
+        return self.entry() is not None
+
+    def check_entry(self):
+        self.check()
+        info = self.entry()
+        if info is not None:
+            _private_regular(info)
+        if (None if info is None else _identity_of(info)) != self.read_identity:
+            raise CreditRefusal("ledger identity changed")
+
+
 def _write(path, d):
     encoded = json.dumps(d, sort_keys=True, separators=(",", ":")).encode()
     if len(encoded) > MAX_BYTES:
         raise CreditRefusal("ledger capacity exceeded")
-    fd, tmp = tempfile.mkstemp(prefix=".credit-cycle-", dir=path.parent)
+    path.check_entry()
+    tmp = ".credit-cycle-" + secrets.token_hex(16)
+    try:
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=path.dirfd
+        )
+    except OSError as e:
+        raise CreditRefusal("cannot create ledger staging file") from e
+    replaced = False
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(encoded)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
-        dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+            staged = _identity_of(os.fstat(f.fileno()))
+            _private_regular(os.fstat(f.fileno()))
+        path.check_entry()
+        live = os.stat(tmp, dir_fd=path.dirfd, follow_symlinks=False)
+        _private_regular(live)
+        if _identity_of(live) != staged:
+            raise CreditRefusal("ledger staging identity changed")
+        os.replace(tmp, path.name, src_dir_fd=path.dirfd, dst_dir_fd=path.dirfd)
+        replaced = True
+        os.fsync(path.dirfd)
+        path.check()
+        live = path.entry()
+        if live is None or _identity_of(live) != staged:
+            raise CreditRefusal("ledger commit identity changed; reconcile")
+        _private_regular(live)
+    except OSError as e:
+        raise CreditRefusal("ledger write uncertain; reconcile") from e
     finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        if not replaced:
+            try:
+                os.unlink(tmp, dir_fd=path.dirfd)
+            except OSError as e:
+                raise CreditRefusal("ledger staging cleanup uncertain; reconcile") from e
 
 
 @contextmanager
 def _locked(path):
-    path = Path(path)
-    if not path.parent.is_dir():
-        raise CreditRefusal("owned state directory missing")
-    fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    path = Path(path).absolute()
+    if path.name in ("", ".", ".."):
+        raise CreditRefusal("invalid ledger name")
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise CreditRefusal("invalid lock")
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield path
+        dirfd = _open_parent(path.parent)
+    except OSError as e:
+        raise CreditRefusal("unavailable ledger custody") from e
+    try:
+        try:
+            fd = os.open(
+                path.name + ".lock",
+                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                0o600,
+                dir_fd=dirfd,
+            )
+        except OSError as e:
+            raise CreditRefusal("unavailable ledger lock") from e
+        try:
+            _private_regular(os.fstat(fd))
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            anchor = _Anchored(path.parent, path.name, dirfd, fd)
+            anchor.check()
+            yield anchor
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(dirfd)
 
 
 def _exposure(d):
@@ -145,7 +266,7 @@ def initialize(
     if not _positive_int(expires_at) or expires_at <= now:
         raise CreditRefusal("expired grant")
     with _locked(path) as p:
-        if p.exists() or p.is_symlink():
+        if p.exists():
             raise CreditRefusal("existing grant ledger must be reconciled")
         _write(
             p,
