@@ -45,6 +45,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import time
 import zlib
@@ -193,6 +194,7 @@ from .ratelimit import (
     _extract_ratelimit,
     _extract_zai_ratelimit_from_body,
     _is_oauth_entitlement_refusal,
+    _is_zai_concurrency_refusal,
     _is_zai_quota_gate,
     _parse_retry_after,
     _parse_sse_usage,
@@ -267,6 +269,7 @@ __all__ = [
     "API_KEY_BEARER_ID",
     "_extract_zai_ratelimit_from_body",
     "_is_oauth_entitlement_refusal",
+    "_is_zai_concurrency_refusal",
     "_is_zai_quota_gate",
     "_parse_retry_after",
     "_parse_sse_usage",
@@ -845,6 +848,8 @@ class _Attempt:
         self.captured: bytearray | None = None
         self.meta: dict[str, str] | None = None
         self.started_at: float | None = None
+        # Wall-clock start of this request's pushback-retry budget (0 = no retry yet).
+        self.pushback_since: float = 0.0
         self.context: dict[str, str] = {}
         # Set by the keepalive-hold, which applies AIMD feedback per-throttle
         # itself. _finalize must then SKIP its own _aimd_feedback so an
@@ -3757,10 +3762,23 @@ def _should_retry_pushback(
         response is not None
         and not response.prepared
         and attempt.final_status in THROTTLE_STATUSES
-        and pushback_retries < config.RATE_PUSHBACK_RETRIES
+        and pushback_retries < _pushback_retry_budget(attempt)
         and not _is_queue_timeout_response(response)
         and not _is_entitlement_refusal_attempt(attempt, bid)
     )
+
+
+def _pushback_retry_budget(attempt: _Attempt) -> int:
+    """Retries this request may still spend: the generic count, widened for a Z.AI
+    concurrency refusal (1302) while its wall-clock budget lasts (config.py).
+    """
+    budget = config.RATE_PUSHBACK_RETRIES
+    if not _is_zai_concurrency_refusal(attempt.meta):
+        return budget
+    since = getattr(attempt, "pushback_since", 0.0)
+    if since and (time.time() - since) >= config.ZAI_CONCURRENCY_RETRY_BUDGET_S:
+        return budget
+    return max(budget, config.ZAI_CONCURRENCY_RETRIES)
 
 
 # ---------------------------------------------------------------------------
@@ -4981,9 +4999,11 @@ async def _pushback_retry_step(
     """
     retry_after = _parse_retry_after(attempt.meta)
     pause, synthetic_pause = _pushback_pause(attempt.meta, bid)
+    if not attempt.pushback_since:
+        attempt.pushback_since = time.time()
     log(
         f"rate-pushback-retry bid={bid} status={attempt.final_status} "
-        f"retry={pushback_retries}/{config.RATE_PUSHBACK_RETRIES} "
+        f"retry={pushback_retries}/{_pushback_retry_budget(attempt)} "
         f"pause={pause} retry_after={retry_after} synthetic_pause={synthetic_pause}"
     )
     if (
@@ -5021,6 +5041,10 @@ async def _pushback_retry_step(
         raise _RetryAfterArmed(pause)
     await _aimd_feedback(bid, limiter, attempt)
     await limiter.wait_retry_after()
+    if _is_zai_concurrency_refusal(attempt.meta) and pushback_retries > 1 and pause > 0:
+        # Desynchronise the retry wave: every refused request shares the bearer's
+        # short cooldown, so without jitter they all re-arrive in the same instant.
+        await asyncio.sleep(secrets.SystemRandom().uniform(0.0, pause))
     return None
 
 
@@ -5287,6 +5311,12 @@ def _pushback_pause(meta: Mapping[str, str] | None, bid: str = "") -> tuple[floa
     if retry_after > 0:
         return _clamp_rejected_7d_pause(retry_after, meta, bid), False
     cap = config.MAX_HOLD_RETRY_AFTER_S
+    if _is_zai_concurrency_refusal(meta):
+        # Z.AI 1302 names the limit: concurrency, not budget. It clears the instant
+        # a slot frees, so the short cooldown is the honest pause. Reading it as
+        # "unknown => budget" (no unified headers on z.ai) latched 30 s on the whole
+        # bearer per 1302 and made every one a ~34 s client wait (04/12/2026).
+        return min(max(0.0, config.CONCURRENCY_COOLDOWN_S), cap), True
     if _budget_under_pressure(meta, bid):
         return min(max(0.0, config.AIMD_BACKOFF_S), cap), True
     return min(max(0.0, config.CONCURRENCY_COOLDOWN_S), cap), True

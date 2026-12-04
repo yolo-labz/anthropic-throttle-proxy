@@ -289,6 +289,15 @@ KEEPALIVE_INTERVAL_MS = max(500, int(os.environ.get("THROTTLE_KEEPALIVE_INTERVAL
 # client request and retry after the AIMD/Retry-After pause instead of handing the
 # first transient 429/503/529 directly to Claude.
 RATE_PUSHBACK_RETRIES = max(0, int(os.environ.get("THROTTLE_RATE_PUSHBACK_RETRIES", "1")))
+# Z.AI 1302 = concurrency refusal (width, not quota). It clears the instant a slot
+# frees, so one 30 s retry could never land (04/12/2026: 87/476 relayed 429s, each
+# after ~34 s). Retry that one request on the short concurrency cooldown while a
+# wall-clock budget lasts. This adds no dispatch cap and no local queue: new
+# arrivals still go straight upstream (28/11/2026 no-local-limits policy, #4251).
+ZAI_CONCURRENCY_RETRIES = max(0, int(os.environ.get("THROTTLE_ZAI_CONCURRENCY_RETRIES", "10")))
+ZAI_CONCURRENCY_RETRY_BUDGET_S = max(
+    0.0, float(os.environ.get("THROTTLE_ZAI_CONCURRENCY_RETRY_BUDGET_S", "45"))
+)
 # Maximum Retry-After window we will keep an HTTP request open for. Anthropic can
 # return short-lived 30s throttles for temporary capacity/acceleration pushback;
 # holding those hides a transient from Claude Code. Account-window Retry-After

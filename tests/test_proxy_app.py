@@ -66,6 +66,7 @@ def _make_upstream() -> web.Application:
 
     seen_429_once = 0
     probe_state = {
+        "seen_1302": 0,
         "attempts": {},
         "b_started": asyncio.Event(),
         "release_b_headers": asyncio.Event(),
@@ -174,6 +175,15 @@ def _make_upstream() -> web.Application:
                 {"error": {"code": "1302", "message": "too many concurrent requests"}},
                 status=429,
             )
+        if mode == "zai-concurrency-1302-x3":
+            # Real Z.AI body (04/12/2026): three concurrency refusals, then a slot
+            # frees and the same request succeeds.
+            if probe_state["seen_1302"] < 3:
+                probe_state["seen_1302"] += 1
+                return web.json_response(
+                    {"error": {"code": "1302", "message": "Rate limit reached for requests"}},
+                    status=429,
+                )
         if mode == "429-once":
             seen_429_once += 1
             if seen_429_once == 1:
@@ -1199,6 +1209,79 @@ async def test_zai_concurrency_1302_still_triggers_aimd_shrink(
     lim = config.bearer_limiters[bid]
     assert lim.max_concurrent < 3
     assert config.bearer_state[bid]["last_ratelimit"]["zai-error-code"] == "1302"
+
+
+async def test_zai_1302_latches_short_concurrency_cooldown_not_budget_pause(
+    client: TestClient, monkeypatch
+) -> None:
+    """04/12/2026 storm: 1302 read as headerless budget => 30 s bearer latch per event."""
+    monkeypatch.setattr(config, "QUEUE_MODE", "observe")
+    monkeypatch.setattr(config, "AIMD_BACKOFF_S", 30.0)
+    monkeypatch.setattr(config, "CONCURRENCY_COOLDOWN_S", 0.2)
+    monkeypatch.setattr(config, "ZAI_CONCURRENCY_RETRIES", 0)
+    monkeypatch.setattr(config, "AIMD_INITIAL_CONCURRENT", 3)
+
+    status, _ = await _post_and_settle(
+        client,
+        data=b'{"model":"glm-5.4"}',
+        headers={
+            "Authorization": "Bearer zai-1302-cooldown",
+            "X-Stub-Mode": "zai-concurrency-1302",
+        },
+    )
+
+    assert status == 429
+    bid = next(iter(config.bearer_state))
+    lim = config.bearer_limiters[bid]
+    assert lim.max_concurrent < 3  # shrink still applies (pinned behaviour next door)
+    # The pause itself, classified from the provider's own code:
+    pause, synthetic = proxy._pushback_pause({"zai-error-code": "1302"}, bid)
+    assert (pause, synthetic) == (config.CONCURRENCY_COOLDOWN_S, True)
+    # Any other headerless z.ai 429 keeps the conservative budget backoff.
+    assert proxy._pushback_pause({"zai-error-code": "1305"}, bid) == (30.0, True)
+
+
+async def test_zai_1302_retries_within_budget_then_succeeds(
+    client: TestClient, monkeypatch
+) -> None:
+    """The exact live failure: three 1302s, then a slot frees. 200, not a relayed 429."""
+    monkeypatch.setattr(config, "QUEUE_MODE", "observe")
+    monkeypatch.setattr(config, "CONCURRENCY_COOLDOWN_S", 0.01)
+    monkeypatch.setattr(config, "ZAI_CONCURRENCY_RETRIES", 5)
+    monkeypatch.setattr(config, "ZAI_CONCURRENCY_RETRY_BUDGET_S", 30.0)
+
+    status, _ = await _post_and_settle(
+        client,
+        data=b'{"model":"glm-5.4"}',
+        headers={
+            "Authorization": "Bearer zai-1302-x3",
+            "X-Stub-Mode": "zai-concurrency-1302-x3",
+        },
+    )
+
+    assert client.probe_state["seen_1302"] == 3
+    assert status == 200
+
+
+async def test_zai_1302_exhausted_budget_relays_429_after_generic_retries(
+    client: TestClient, monkeypatch
+) -> None:
+    monkeypatch.setattr(config, "QUEUE_MODE", "observe")
+    monkeypatch.setattr(config, "CONCURRENCY_COOLDOWN_S", 0.01)
+    monkeypatch.setattr(config, "ZAI_CONCURRENCY_RETRIES", 5)
+    monkeypatch.setattr(config, "ZAI_CONCURRENCY_RETRY_BUDGET_S", 0.0)  # budget over
+
+    status, _ = await _post_and_settle(
+        client,
+        data=b'{"model":"glm-5.4"}',
+        headers={
+            "Authorization": "Bearer zai-1302-x3-budget",
+            "X-Stub-Mode": "zai-concurrency-1302-x3",
+        },
+    )
+
+    assert status == 429  # generic RATE_PUSHBACK_RETRIES=1 still spent, then relayed
+    assert client.probe_state["seen_1302"] == 2
 
 
 async def test_active_long_retry_after_window_fails_fast_before_queue(
