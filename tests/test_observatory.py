@@ -369,6 +369,16 @@ async def scoped_client(tmp_path, monkeypatch):
         await c.close()
 
 
+async def test_internal_view_errors_do_not_reach_the_http_client(scoped_client, monkeypatch):
+    def broken_view(*args, **kwargs):
+        raise ValueError("internal-only diagnostic")
+
+    monkeypatch.setattr(ob, "view", broken_view)
+    response = await scoped_client.get("/ui/observatory")
+    assert response.status == 500
+    assert "internal-only diagnostic" not in await response.text()
+
+
 _SCOPE_SELECTION = {
     "provider": "anthropic",
     "model": "claude-opus-5-5",

@@ -123,6 +123,14 @@ def _geometry(rows: list[us.Row], measure: str, maximum: int) -> list[dict[str, 
     return parts
 
 
+class _InvalidSelection(ValueError):
+    """Only messages constructed from known Observatory control names may be returned."""
+
+    def __init__(self, public_message: str):
+        super().__init__(public_message)
+        self.public_message = public_message
+
+
 def _options(query: Mapping[str, str], summary: us.Summary) -> dict[str, str]:
     selected = {key: query.get(key, default) for key, default in _FILTER_DEFAULTS.items()}
     allowed = {
@@ -133,7 +141,7 @@ def _options(query: Mapping[str, str], summary: us.Summary) -> dict[str, str]:
     }
     for key, value in selected.items():
         if value not in allowed[key]:
-            raise ValueError(f"Unknown {key} filter; return to the unfiltered Observatory.")
+            raise _InvalidSelection(f"Unknown {key} filter; return to the unfiltered Observatory.")
     return selected
 
 
@@ -291,7 +299,7 @@ def _query_selections(request: web.Request) -> tuple[dict[str, str], str | None]
     query = request.query
     for key in _UNSUPPORTED_SELECTIONS:
         if key in query:
-            raise ValueError(
+            raise _InvalidSelection(
                 f"Unsupported Observatory selection: {key}. Use provider, model, role, or measure."
             )
 
@@ -300,21 +308,21 @@ def _query_selections(request: web.Request) -> tuple[dict[str, str], str | None]
     frozen_sha256 = None
     if modes:
         if modes != ["frozen"] or not digests:
-            raise ValueError(
+            raise _InvalidSelection(
                 "Unsupported Observatory selection: mode. Frozen mode requires one as_of SHA-256."
             )
         if len(digests) != 1 or not _LOADED_SHA256.fullmatch(digests[0]):
-            raise ValueError("Invalid Observatory as_of: expected one lowercase SHA-256.")
+            raise _InvalidSelection("Invalid Observatory as_of: expected one lowercase SHA-256.")
         frozen_sha256 = digests[0]
     elif digests:
-        raise ValueError("Unsupported Observatory selection: as_of. Use mode=frozen.")
+        raise _InvalidSelection("Unsupported Observatory selection: as_of. Use mode=frozen.")
 
     # Other parameters are not selection controls (for example, cache busters).
     selected = {}
     for key in _FILTER_DEFAULTS:
         values = query.getall(key, [])
         if len(set(values)) > 1:
-            raise ValueError(f"Conflicting {key} filter values. Send one value per filter.")
+            raise _InvalidSelection(f"Conflicting {key} filter values. Send one value per filter.")
         if values:
             selected[key] = values[0]
     return selected, frozen_sha256
@@ -333,8 +341,10 @@ async def index(request: web.Request) -> web.Response:
             text="Pinned Observatory summary unavailable or expired.",
             headers={"Cache-Control": "no-store"},
         ) from None
-    except ValueError as exc:
-        raise web.HTTPBadRequest(text=str(exc), headers={"Cache-Control": "no-store"}) from None
+    except _InvalidSelection as exc:
+        raise web.HTTPBadRequest(
+            text=exc.public_message, headers={"Cache-Control": "no-store"}
+        ) from None
     from .observatory_live import live_panel_context
     from .routes import _ASSET_V, _OBSERVATORY_RENDER
 
