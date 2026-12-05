@@ -1,12 +1,12 @@
-// Actual Pi 0.85.1 adapter, synthetic auth, loopback HTTP only. Never calls :8773.
+// Native Pi adapter, synthetic auth, loopback HTTP only. Never calls :8773.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createQueueWaitStream } from "./queue-wait.mjs";
 import {
-  PI_CODING_AGENT_ROOT, loadPiAi, loadModelRuntimeModule,
+  nativePiVersion, loadPiAi, loadModelRuntimeModule,
   loadQueueWaitExtensionRegistration, createFakeProxy, eligible503, sse200,
   PROXY_QUEUE_BODY, MARKER_HEADER, QUEUE_TIMEOUT_HEADER,
 } from "./native-replay.mjs";
@@ -59,8 +59,9 @@ async function fixture(script) {
   };
 }
 
-test("mimo native: adapter version is exactly 0.85.1", () => {
-  assert.equal(JSON.parse(readFileSync(path.join(PI_CODING_AGENT_ROOT, "package.json"))).version, "0.85.1");
+test("mimo native: agent and adapter match the replay matrix", () => {
+  const version = nativePiVersion();
+  if (process.env.PI_REPLAY_EXPECT_VERSION) assert.equal(version, process.env.PI_REPLAY_EXPECT_VERSION);
 });
 
 for (const provider of ["mimo-desktop", "zai"]) {
@@ -321,13 +322,14 @@ test("mimo native: caller options and wire serialization survive redispatch", { 
   const f = await fixture([sse200(), eligible503({ retryAfter: 0.001 }), sse200()]);
   const controller = new AbortController();
   const m = model(), c = context(), delegated = [];
-  let payloads = 0, responses = 0;
+  let payloads = 0;
+  const responses = [];
   const options = f.options({
     signal: controller.signal, timeoutMs: 1234, maxRetries: 2, maxRetryDelayMs: 10,
     temperature: 0.3, maxTokens: 71, sessionId: "synthetic-session", cacheRetention: "none",
     headers: { "x-fixture": "keep" }, env: { FIXTURE: "preserve" },
     onPayload(p) { payloads++; return { ...p, seed: 42 }; },
-    onResponse() { responses++; },
+    onResponse(response) { responses.push(response.status); },
   });
   try {
     await drain(f.pi.streamSimple(m, c, options));
@@ -342,7 +344,10 @@ test("mimo native: caller options and wire serialization survive redispatch", { 
       if (key !== "fetch") assert.equal(actual[key], options[key], `preserve ${key}`);
     }
     assert.equal(options.fetch, f.fetch);
-    assert.equal(payloads, 3); assert.equal(responses, 2);
+    assert.equal(payloads, 3);
+    assert.deepEqual(responses, nativePiVersion() === "0.85.1" ? [200, 200] : [200, 503, 200]);
+    assert.equal(f.proxy.requests.length, 3);
+    assert.equal(JSON.parse(f.proxy.requests[0].body).seed, 42);
     assert.deepEqual(f.proxy.requests[1], f.proxy.requests[0]);
     assert.deepEqual(f.proxy.requests[2], f.proxy.requests[0]);
   } finally { await f.proxy.close(); }

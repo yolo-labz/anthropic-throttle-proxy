@@ -1,7 +1,7 @@
 // family-replay.test.mjs — spec 2435 acceptance: a cross-family replay must
 // never hand the previous model's reasoning to the new provider.
 //
-// Runs the real Pi 0.85.1 adapter and the real extension loader over an
+// Runs the native Pi adapter and the real extension loader over an
 // ephemeral loopback server (never :8773, never a credential). Two layers:
 //
 //   1. unit — the pure normalizer in ./normalize-families.mjs;
@@ -19,7 +19,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  loadPiAi, loadModelRuntimeModule, loadQueueWaitExtensionRegistration, createFakeProxy, sse200,
+  nativePiVersion, loadPiAi, loadModelRuntimeModule, loadQueueWaitExtensionRegistration, createFakeProxy, sse200,
 } from "./native-replay.mjs";
 import { NORMALIZED_PROVIDERS, contextFamilies, normalizeContextForProvider, normalizesProvider, providerFamily } from "./normalize-families.mjs";
 
@@ -199,7 +199,8 @@ test("integration: the registered wrapper strips foreign reasoning before it rea
     const registered = loaded.registrations.find((r) => r.name === "mimo-desktop");
     assert.ok(registered, "the extension must register mimo-desktop when the catalog declares it");
 
-    await drain(registered.config.streamSimple(
+    runtime.registerProvider(registered.name, registered.config);
+    await drain(runtime.streamSimple(
       mimoModel(baseUrl), foreignContext(),
       { apiKey: "synthetic-config-key", fetch: (a, b) => globalThis.fetch(a, b), maxRetries: 0 },
     ));
@@ -209,9 +210,11 @@ test("integration: the registered wrapper strips foreign reasoning before it rea
     assert.ok(assistant, "the assistant turn is still present");
     assert.equal(JSON.stringify(body).includes(FOREIGN_REASONING), false, "foreign reasoning must not reach the wire");
     assert.equal(JSON.stringify(body).includes("sig-from-openai"), false, "foreign signature must not reach the wire");
-    assert.equal(assistant.tool_calls?.[0]?.function?.name, "bash", "tool call survives the normalization");
-    assert.equal(body.messages.some((m) => m.role === "tool"), true, "tool result still pairs with its call");
-    assert.equal(JSON.stringify(body).includes(TOOL_RESULT), true, "tool result text survives");
+    assert.deepEqual(assistant.tool_calls.map(call => call.function.name), ["bash"]);
+    assert.deepEqual(JSON.parse(assistant.tool_calls[0].function.arguments), { command: "echo hi" });
+    const results = body.messages.filter(message => message.role === "tool");
+    assert.deepEqual(results.map(result => result.tool_call_id), [assistant.tool_calls[0].id]);
+    assert.equal(results[0].content, TOOL_RESULT);
   } finally {
     await proxy.close();
     rmSync(dir, { recursive: true, force: true });
@@ -318,7 +321,7 @@ test("integration: no claude-lane in the catalog registers no claude-lane", asyn
   }
 });
 
-test("integration control: the raw adapter alone DOES leak foreign reasoning as assistant text", async () => {
+test("integration control: raw native foreign-reasoning serialization matches the measured version", async () => {
   const piAi = await loadPiAi();
   const proxy = createFakeProxy([sse200()]);
   try {
@@ -329,12 +332,15 @@ test("integration control: the raw adapter alone DOES leak foreign reasoning as 
     ));
     const body = JSON.parse(proxy.requests[0].body);
     const serialized = JSON.stringify(body);
-    // If pi ever drops foreign thinking itself, this control flips to false and
-    // the normalizer becomes belt-and-braces rather than load-bearing.
-    assert.equal(serialized.includes(FOREIGN_REASONING), true, "upstream behaviour changed: re-measure spec 2435");
-    const leaked = body.messages.find((m) => JSON.stringify(m).includes(FOREIGN_REASONING));
-    assert.equal(leaked.role, "assistant");
-    assert.equal(leaked.content.includes(FOREIGN_REASONING), true, "the leak is the assistant's own text");
+    assert.equal(proxy.requests.length, 1);
+    const assistant = body.messages.find(message => message.role === "assistant");
+    assert.equal(assistant.tool_calls[0].function.name, "bash");
+    if (nativePiVersion() === "0.85.1") {
+      assert.ok(assistant.content.includes(FOREIGN_REASONING), "historical adapter leaks assistant text");
+    } else {
+      assert.equal(serialized.includes(FOREIGN_REASONING), false);
+      assert.equal(serialized.includes("sig-from-openai"), false);
+    }
   } finally {
     await proxy.close();
   }

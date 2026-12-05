@@ -34,7 +34,8 @@ async def test_prospective_spec_fails_only_at_the_six_measured_budget_contracts(
         stderr=asyncio.subprocess.STDOUT,
     )
     try:
-        async with asyncio.timeout(20):
+        # Allow pytest startup and nine loopback cases, each with its own three-second guard.
+        async with asyncio.timeout(60):
             stdout, _ = await process.communicate()
     finally:
         if process.returncode is None:

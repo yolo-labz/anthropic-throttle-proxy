@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+  echo "Usage: $0 <Pi 0.85.1 package directory> <Pi 1.7.0 package directory>" >&2
+  exit 2
+fi
+
+legacy=$(realpath "$1")
+desktop=$(realpath "$2")
+cd "$(dirname "$0")/.."
+run() {
+  PI_REPLAY_EXPECT_VERSION="$1" PI_CODING_AGENT_ROOT="$2" node --test --test-concurrency=1 \
+    clients/pi-queue-wait/*.test.mjs clients/openai-token-admission/*.test.mjs
+}
+run 0.85.1 "$legacy"
+run 1.7.0 "$desktop"

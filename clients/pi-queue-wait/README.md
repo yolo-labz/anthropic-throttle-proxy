@@ -73,14 +73,26 @@ the real timer. Tests use synthetic auth and an ephemeral loopback HTTP server,
 never the live proxy. No installation, reload, restart or live recovery claim is
 part of this source delivery.
 
-Run both suites (no inference; Pi must already be available):
+Run the client tests on the desktop or the Pi mount with the installed runtime.
 
 ```sh
-PI_CODING_AGENT_ROOT=/path/to/pi-coding-agent \
-  node --test clients/pi-queue-wait/*.test.mjs
+node --test --test-concurrency=1 clients/pi-queue-wait/*.test.mjs clients/openai-token-admission/*.test.mjs
 ```
 
-Missing Pi or a version other than 0.85.1 fails the MiMo gate rather than skipping.
+For the release check, supply both native Pi package directories. The script checks
+the agent and adapter versions and runs the same tests against each one. HTTP
+fixtures stay on loopback. A real Pi agent executes a counter tool across queue
+waits before and after the tool call.
+
+```sh
+scripts/check-pi-replay /path/to/0.85.1/pi-coding-agent ~/.local/share/pi-fleet/current
+```
+
+The historical adapter can serialize foreign thinking as assistant text and only
+calls `onResponse` for successful requests. Pi 1.7.0 drops the foreign block on
+this fixture and also calls `onResponse` for the queue rejection. Both versions
+must preserve the tool schema, paired call and result, and original request on
+retry. Set `PI_CODING_AGENT_ROOT` to select a package directory for a single run.
 
 ## Install (separate operator-authorized activation only)
 

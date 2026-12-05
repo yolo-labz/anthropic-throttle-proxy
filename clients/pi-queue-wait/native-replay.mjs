@@ -21,8 +21,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 // ---------------------------------------------------------------------------
@@ -154,8 +154,10 @@ export function createFakeProxy(script) {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, "..", "..");
-export const PI_CODING_AGENT_ROOT =
-  process.env.PI_CODING_AGENT_ROOT ?? "/opt/pi/@earendil-works/pi-coding-agent";
+const mountedPi = "/opt/pi/@earendil-works/pi-coding-agent";
+const desktopPi = path.join(homedir(), ".local/share/pi-fleet/current");
+export const PI_CODING_AGENT_ROOT = process.env.PI_CODING_AGENT_ROOT ??
+  (existsSync(path.join(mountedPi, "package.json")) ? mountedPi : desktopPi);
 
 // Provider catalog IDs are plain ASCII identifiers; order them with an explicit
 // comparator so the assertion compares content, not an implicit alphabetical sort.
@@ -197,6 +199,16 @@ function locateCompatPackageJson(from) {
     if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
     return searchNodeModulesForManifest(resolver, error);
   }
+}
+
+export function nativePiVersion() {
+  const agentManifest = path.join(PI_CODING_AGENT_ROOT, "package.json");
+  const agent = JSON.parse(readFileSync(agentManifest, "utf8"));
+  const ai = JSON.parse(readFileSync(locateCompatPackageJson(agentManifest), "utf8"));
+  assert.equal(agent.name, "@earendil-works/pi-coding-agent");
+  assert.equal(ai.version, agent.version, "Pi and its native adapter must match");
+  assert.ok(["0.85.1", "1.7.0"].includes(agent.version), `Unmeasured Pi version ${agent.version}`);
+  return agent.version;
 }
 
 function compatEntryUrl(packageJsonPath) {
@@ -423,7 +435,8 @@ function recordingSleep() {
 /** Pass-through fetch observer: records method/url/body, delegates to globalThis.fetch. */
 function observingFetch(log) {
   return async function fetch(input, init) {
-    const url = typeof input === "string" ? input : input.url;
+    const url = input instanceof Request ? input.url : String(input);
+    assert.equal(new URL(url).hostname, "127.0.0.1", "native replay only contacts its loopback fixture");
     log.push({ url, method: init?.method ?? "GET", headers: init?.headers, body: init?.body });
     return globalThis.fetch(input, init);
   };
@@ -460,7 +473,7 @@ function makeModel(baseUrl, overrides = {}) {
 
 function makeContext() {
   return {
-    system: "You are a test.",
+    systemPrompt: "You are a test.",
     messages: [{ role: "user", name: undefined, content: [{ type: "text", text: "PROBE-SECRET-BODY ping" }], timestamp: 0 }],
     tools: [],
   };
@@ -590,18 +603,21 @@ export function runNativeReplayTests() {
         parameters: { type: "object", properties: { x: { type: "string" } }, required: ["x"] },
       },
     ];
+    const { runtime, cleanup } = await createTestModelRuntime();
     const runOne = async (wrapped, base, requestIndex) => {
       const fetchLog = [];
-      const streamFn = wrapped
-        ? createQueueWaitStream({
+      if (wrapped) {
+        runtime.registerProvider("zai", {
+          api: "openai-completions",
+          streamSimple: createQueueWaitStream({
             streamSimple: piAi.streamSimple,
             createEventStream: piAi.createEventStream,
-            sleep: () => Promise.resolve(),
             allowedBaseUrls: [base],
-          })
-        : piAi.streamSimple;
+          }),
+        });
+      }
       const events = await drainEvents(
-        streamFn(makeModel(base), context, {
+        runtime.streamSimple(makeModel(base), context, {
           apiKey: "sk-test-fake-key",
           fetch: observingFetch(fetchLog),
           maxRetries: 0,
@@ -620,9 +636,15 @@ export function runNativeReplayTests() {
         plain.proxy,
         "plain and wrapped calls to the same server must have exact method/path/host/headers/body equality",
       );
-      assert.ok(wrappedRun.proxy.body.includes("probe_tool"), "tools must reach the wire unchanged");
+      const body = JSON.parse(wrappedRun.proxy.body);
+      assert.deepEqual(body.tools.map(tool => tool.function.name), ["probe_tool"]);
+      assert.equal(body.tools[0].function.description, context.tools[0].description);
+      assert.deepEqual(body.tools[0].function.parameters, context.tools[0].parameters);
+      assert.ok(body.messages.some(message => message.content === context.systemPrompt));
+      assert.equal(proxy.requests.length, 2);
       assert.ok(wrappedRun.fetch, "wrapped run must expose its fetch observation");
     } finally {
+      cleanup();
       await proxy.close();
     }
   });
