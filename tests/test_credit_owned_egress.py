@@ -37,8 +37,8 @@ def policy(monkeypatch):
     monkeypatch.setattr(proxy, "_owned_api_key_token", lambda: _KEY)
 
 
-def bound(tmp_path):
-    old = make(tmp_path, cap=10_500)
+def bound(tmp_path, *, cap=10_500):
+    old = make(tmp_path, cap=cap)
     scope = VerifiedGrantScope(
         _LABEL,
         SCOPE.endpoint,
@@ -221,3 +221,100 @@ async def test_promotional_startup_attaches_exact_prequalified_scope(tmp_path, m
     finally:
         await runner.cleanup()
     assert credit_cycle.snapshot(guard.path)["entries"] == 1
+
+
+@pytest.mark.asyncio
+async def test_only_attested_sdk_query_can_reserve(tmp_path, monkeypatch):
+    import json
+
+    from test_credit_pi_fable import MODEL, PI_RATE, payload
+
+    guard = bound(tmp_path)
+    req, calls = setup_credit_request(monkeypatch, guard, _SELECTED)
+    runtime = get_runtime(req)
+    guard.rates[MODEL] = PI_RATE
+    draft = payload("max")
+    del draft["service_tier"]
+    original = json.dumps(draft).encode()
+    body, _ = forwarding.reconcile_attempt_body(req, original, _HEADERS)
+    assert json.loads(body) == draft | {"service_tier": "standard_only"}
+
+    def reserve(url, wire=body, headers=_HEADERS):
+        return credit_egress.owned_reservation(
+            runtime, _SELECTED, method="POST", url=url, headers=headers, body=wire
+        )
+
+    # The fixture has only $0.0105. The full Fable quote must exhaust it
+    # before the transport mock observes a send.
+    with pytest.raises(LocalProspectiveRefusal):
+        async with reserve(_URL + "?beta=true"):
+            pytest.fail("underfunded Pi request reached the wire")
+    assert not calls
+    for path, wire, headers in (
+        (_URL + "?beta=true&foo=1", body, _HEADERS),
+        (_URL + "?beta=true", body, _HEADERS | {"anthropic-beta": "unknown"}),
+        (_URL + "?beta=true", b'{"model":"other"}', _HEADERS),
+    ):
+        with pytest.raises(LocalProspectiveRefusal):
+            reserve(path, wire, headers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sse", [False, True], ids=["ordinary", "keepalive"])
+async def test_fable_pi_reservation_is_durable_before_transport(tmp_path, monkeypatch, sse):
+    import json
+
+    from test_credit_pi_fable import MODEL, PI_RATE, payload
+
+    from anthropic_throttle_proxy import pacing
+
+    cap = 16_020_480
+    guard = bound(tmp_path, cap=cap)
+    guard.rates[MODEL] = PI_RATE
+    interrupted = aiohttp.ClientConnectionError("interrupted stream fixture") if sse else None
+    req, calls = setup_credit_request(monkeypatch, guard, _SELECTED, raise_on_enter=interrupted)
+    monkeypatch.setattr(pacing, "_pace_dispatch", _no_pace)
+    session = forwarding.aiohttp.ClientSession()
+    send = session.request
+    draft = payload("max")
+    del draft["service_tier"]
+    raw = json.dumps(draft).encode()
+    endpoint = _URL + "?beta=true"
+    timeout = aiohttp.ClientTimeout(total=1)
+
+    def checked_wire(*args, **kwargs):
+        assert credit_cycle.snapshot(guard.path)["exposure"] == cap
+        assert json.loads(kwargs["data"]) == draft | {"service_tier": "standard_only"}
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(session, "request", checked_wire)
+
+    async def forward():
+        if sse:
+            return await proxy._forward_once_into_sse(
+                req, _HEADERS, raw, endpoint, timeout, object()
+            )
+        return await forwarding._forward_once(req, _HEADERS, raw, endpoint, timeout)
+
+    await forward()
+    assert len(calls) == 1
+    with pytest.raises(LocalProspectiveRefusal):
+        await forward()
+    assert len(calls) == 1
+
+
+def test_absent_paid_key_preserves_verified_subscription_only(monkeypatch):
+    from anthropic_throttle_proxy import accounts
+
+    monkeypatch.setattr(config, "PI_FABLE_GRANT_ONLY", True)
+    monkeypatch.setattr(proxy, "_owned_api_key_token", lambda: None)
+    monkeypatch.setattr(
+        accounts, "routing_snapshot", lambda: [{"label": "seat", "token": "oauth-fixture"}]
+    )
+    selected = SelectedDispatch("seat", SCOPE.endpoint, "direct", False)
+    assert (
+        credit_egress._owned_wire_key(selected, {"authorization": "Bearer oauth-fixture"}) is None
+    )
+    for headers in [{"authorization": "Bearer unknown"}, {"x-api-key": "unknown"}]:
+        with pytest.raises(LocalProspectiveRefusal):
+            credit_egress._owned_wire_key(selected, headers)

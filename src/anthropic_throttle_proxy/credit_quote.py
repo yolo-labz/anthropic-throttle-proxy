@@ -8,6 +8,8 @@ does not discover funding, authenticate credentials or enable a route.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -119,13 +121,118 @@ def _tools(value: object) -> bool:
     return True
 
 
-def _validate_payload(body: bytes) -> dict:
+def decode_payload(body: bytes) -> dict:
     if not isinstance(body, bytes) or not body or len(body) > _MAX_BODY:
         raise CreditRefusal("missing or oversized final body")
     try:
         payload = json.loads(body, object_pairs_hook=_object, parse_constant=_reject_constant)
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise CreditRefusal("unaccountable final body") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("model"), str):
+        raise CreditRefusal("unaccountable request shape")
+    return payload
+
+
+def _pi_cache_block(block):
+    if not isinstance(block, dict) or "cache_control" not in block:
+        return block
+    control = block["cache_control"]
+    if control not in (
+        {"type": "ephemeral"},
+        {"type": "ephemeral", "ttl": "5m"},
+        {"type": "ephemeral", "ttl": "1h"},
+    ):
+        raise CreditRefusal("unpriced prompt cache")
+    return {k: v for k, v in block.items() if k != "cache_control"}
+
+
+def _pi_block(block, role):
+    block = _pi_cache_block(block)
+    if not isinstance(block, dict):
+        return block
+    if (
+        role == "assistant"
+        and block.keys() == {"type", "thinking", "signature"}
+        and block["type"] == "thinking"
+        and isinstance(block["thinking"], str)
+        and isinstance(block["signature"], str)
+        and block["signature"]
+    ):
+        return {"type": "text", "text": block["thinking"]}
+    if (
+        role in {"user", "tool_result"}
+        and block.keys() == {"type", "source"}
+        and block["type"] == "image"
+    ):
+        source = block["source"]
+        if (
+            not isinstance(source, dict)
+            or source.keys() != {"type", "media_type", "data"}
+            or source["type"] != "base64"
+            or source["media_type"] not in ("image/jpeg", "image/png", "image/webp", "image/gif")
+            or not isinstance(source["data"], str)
+            or not source["data"]
+        ):
+            raise CreditRefusal("unsupported image source")
+        try:
+            base64.b64decode(source["data"], validate=True)
+        except (binascii.Error, ValueError):
+            raise CreditRefusal("invalid inline image") from None
+        # Vision is metered as input tokens within the attested whole-model bound.
+        return {"type": "text", "text": ""}
+    if (
+        role == "user"
+        and block.get("type") == "tool_result"
+        and isinstance(block.get("content"), list)
+    ):
+        return {**block, "content": [_pi_block(b, "tool_result") for b in block["content"]]}
+    return block
+
+
+def _pi_message(message):
+    if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+        return message
+    return {**message, "content": [_pi_block(b, message.get("role")) for b in message["content"]]}
+
+
+def _pi_tool(tool):
+    tool = _pi_cache_block(tool)
+    if isinstance(tool, dict) and "eager_input_streaming" in tool:
+        if type(tool["eager_input_streaming"]) is not bool:
+            raise CreditRefusal("invalid client tool streaming flag")
+        return {k: v for k, v in tool.items() if k != "eager_input_streaming"}
+    return tool
+
+
+def _pi_validation_view(payload):
+    # The wire bytes and their digest are unchanged. Only tariff-covered
+    # features are removed from the view passed to the standard shape checks.
+    if payload.get("model") != "claude-fable-5-2":
+        raise CreditRefusal("unattested Pi model")
+    thinking = payload.get("thinking")
+    effort = payload.get("output_config")
+    if thinking not in ({"type": "adaptive"}, {"type": "adaptive", "display": "summarized"}):
+        raise CreditRefusal("unsupported adaptive thinking")
+    if effort not in ({"effort": "high"}, {"effort": "max"}):
+        raise CreditRefusal("unsupported adaptive effort")
+    if payload.get("service_tier") != "standard_only":
+        raise CreditRefusal("unsupported service tier")
+    view = {
+        k: v for k, v in payload.items() if k not in {"thinking", "output_config", "service_tier"}
+    }
+    if isinstance(view.get("messages"), list):
+        view["messages"] = [_pi_message(m) for m in view["messages"]]
+    if isinstance(view.get("system"), list):
+        view["system"] = [_pi_cache_block(b) for b in view["system"]]
+    if isinstance(view.get("tools"), list):
+        view["tools"] = [_pi_tool(t) for t in view["tools"]]
+    return view
+
+
+def _validate_payload(body: bytes, *, pi_adaptive_cache: bool = False) -> dict:
+    payload = decode_payload(body)
+    if pi_adaptive_cache:
+        payload = _pi_validation_view(payload)
     required = {"model", "max_tokens", "messages"}
     allowed = required | {
         "system",
@@ -218,6 +325,7 @@ class AttestedRate:
     valid_from: int
     valid_until: int
     evidence_sha256: str
+    pi_adaptive_cache: bool = False
 
     def __post_init__(self):
         if (
@@ -235,6 +343,15 @@ class AttestedRate:
                 )
             )
             or self.valid_until <= self.valid_from
+            or type(self.pi_adaptive_cache) is not bool
+            or (
+                self.pi_adaptive_cache
+                and (
+                    self.model != "claude-fable-5-2"
+                    or self.max_input_rate_micros_per_million < 16_000_000
+                    or self.max_output_rate_micros_per_million < 40_000_000
+                )
+            )
             or not digest(self.evidence_sha256)
         ):
             raise CreditRefusal("invalid rate attestation")
@@ -256,7 +373,7 @@ def quote(body: bytes, rate: AttestedRate, *, now: int) -> MoneyQuote:
         or not rate.valid_from <= now < rate.valid_until
     ):
         raise CreditRefusal("missing or stale rate attestation")
-    payload = _validate_payload(body)
+    payload = _validate_payload(body, pi_adaptive_cache=rate.pi_adaptive_cache)
     if payload["model"] != rate.model:
         raise CreditRefusal("exact model not attested")
     if payload["max_tokens"] > rate.max_output_tokens:

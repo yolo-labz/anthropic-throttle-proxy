@@ -47,6 +47,20 @@ def _owned_wire_key(selected, headers):
         return None
     owned = proxy._owned_api_key_token()
     if owned is None:
+        if config.PI_FABLE_GRANT_ONLY and not claimed and not keys and len(auth) == 1:
+            from . import accounts
+
+            source = getattr(selected, "credential_source", None)
+            for account in accounts.routing_snapshot():
+                token = account.get("token")
+                if (
+                    source
+                    and account.get("label") == source
+                    and isinstance(token, str)
+                    and account.get("credential_kind") != "static"
+                    and hmac.compare_digest(auth[0].encode(), ("Bearer " + token).encode())
+                ):
+                    return None
         if claimed or (config.API_KEY_FILE and (keys or auth)):
             raise _refuse()
         return None
@@ -76,7 +90,14 @@ def owned_reservation(runtime, selected, *, method, url, headers, body):
         return None
     if (
         method != "POST"
-        or url != _MESSAGES_URL
+        or not (
+            url == _MESSAGES_URL
+            or (
+                url == _MESSAGES_URL + "?beta=true"
+                and getattr(runtime, "pi_fable_payload", lambda *_: None)(selected, body)
+                is not None
+            )
+        )
         or getattr(selected, "internal_probe", None) is not False
         or getattr(selected, "topology", None) != "direct"
         or getattr(selected, "endpoint", None) != "https://api.anthropic.com"

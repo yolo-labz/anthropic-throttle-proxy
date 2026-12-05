@@ -1377,6 +1377,7 @@ def _weekly_pacing_view() -> dict:
 
     now = time.time()
     snapshot = accounts.routing_snapshot(now) if _account_routing_enabled() else []
+    snapshot = [acct for acct in snapshot if not _bearer_credential_dead(str(acct["bearer_id"]))]
     states = _weekly_pacing_states(snapshot, now)
     view = _usage_allocator.publish(
         states,
@@ -1524,10 +1525,21 @@ def _api_key_candidate(
     so a request normally pays one stat(), while key rotation is picked up
     without a restart. The raw key is returned only to the header-rewrite helper.
     """
+    if config.PI_FABLE_GRANT_ONLY and model != "claude-fable-5-2":
+        return None
     if not _api_key_routing_enabled():
         return None
     upstream = urlsplit(config.UPSTREAM)
-    if upstream.scheme == "https" and upstream.hostname == "api.anthropic.com":
+    native_billing = (
+        config.FABLE_PROVIDER_BILLING and config.PI_FABLE_GRANT_ONLY and model == "claude-fable-5-2"
+    )
+    if native_billing and config.UPSTREAM != "https://api.anthropic.com":
+        return None
+    if (
+        upstream.scheme == "https"
+        and upstream.hostname == "api.anthropic.com"
+        and not native_billing
+    ):
         if not all((config.API_KEY_ACCOUNT_ID, config.API_KEY_WORKSPACE_ID, config.API_KEY_SCOPE)):
             return None
         if not model and not allow_model_less:
@@ -2954,9 +2966,31 @@ def _route_account_if_enabled(
     # Sentinel lane key (22/10/2026): a local client's x-api-key that matches
     # the configured sentinel is a REQUEST FOR ROUTING, not an API-key lane
     # member — strip it so the account router rewrites Authorization.
-    if explicit_api_key and _strip_sentinel_api_key(headers):
+    sentinel = explicit_api_key and _strip_sentinel_api_key(headers)
+    if sentinel:
         explicit_api_key = False
-    api_key = None if explicit_api_key else _api_key_candidate(model)
+    if config.PI_FABLE_GRANT_ONLY:
+        api_key = None
+        if sentinel and model == "claude-fable-5-2":
+            if path in {"v1/messages", "/v1/messages"}:
+                api_key = _api_key_candidate(model)
+            if api_key is None:
+                raise web.HTTPServiceUnavailable(
+                    text=json.dumps(
+                        {
+                            "type": "error",
+                            "error": {
+                                "type": "overloaded_error",
+                                "message": "Funded Fable ingress unavailable.",
+                            },
+                        }
+                    ),
+                    content_type="application/json",
+                    headers={"Retry-After": "60"},
+                )
+            return _route_to_selected_auth(headers, incoming_bid, api_key)
+    else:
+        api_key = None if explicit_api_key else _api_key_candidate(model)
     now = time.time()
     session_key = _session_affinity.current_key()
     snapshot: list[dict[str, object]] = []
@@ -4229,6 +4263,9 @@ async def _forward_once_into_sse(
                         captured = await _pipe_sse_upstream(
                             request, upstream, sse_resp, cancel_keepalive
                         )
+                        record_credit = getattr(permit, "record_credit_response", None)
+                        if record_credit is not None:
+                            await record_credit(upstream, captured, None)
                         calibration.response(
                             captured, upstream.status, upstream.headers, request.path
                         )
@@ -8842,6 +8879,8 @@ async def admission(_request: web.Request) -> web.Response:
 
 async def health(_request: web.Request) -> web.Response:
     """GET /__throttle/health — fast JSON snapshot of proxy + per-bearer state."""
+    from .prospective_runtime import get_runtime
+
     # Reflect status into the gauge for /metrics scrape; encoded as 1/0/-1.
     cs = state["central_status"]
     M_CENTRAL_STATUS.set({"up": 1, "down": 0}.get(cs, -1))
@@ -8953,6 +8992,9 @@ async def health(_request: web.Request) -> web.Response:
         # shows fleet parallelism + fair-RR queue depths in one glance.
         "bearers": bearers_view,
     }
+    # Publish the Fable authority only on the dedicated provider-billed lane.
+    if config.FABLE_PROVIDER_BILLING and getattr(_request, "app", None) is not None:
+        body["fable_provider_billing_until"] = get_runtime(_request).provider_billing_until
     # Opt-in dashboard telemetry leaves the default health schema/size unchanged.
     # Bounded token counts only: no account identity, prompts or external I/O.
     if _request is not None and _request.query.get("telemetry") == "1":

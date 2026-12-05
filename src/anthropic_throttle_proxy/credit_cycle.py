@@ -19,7 +19,7 @@ from pathlib import Path
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_USD_MICROS = 200_000_000
-STATES = {"reserved", "unknown", "settled", "proven_unsent"}
+STATES = {"reserved", "unknown", "bounded", "settled", "proven_unsent"}
 
 
 class CreditRefusal(RuntimeError):
@@ -86,6 +86,12 @@ def _read(path):
             raise CreditRefusal("invalid entry")
         if row.get("state") not in STATES or not _positive_int(row.get("reserved")):
             raise CreditRefusal("invalid reservation")
+        if row["state"] == "bounded" and (
+            not _nonnegative_int(row.get("upper"))
+            or row["upper"] > row["reserved"]
+            or not _identity(row.get("proof"))
+        ):
+            raise CreditRefusal("invalid confirmed billing bound")
         if row["state"] == "settled":
             if not _nonnegative_int(row.get("actual")) or not _identity(row.get("proof")):
                 raise CreditRefusal("invalid settlement")
@@ -241,6 +247,8 @@ def _exposure(d):
     return sum(
         row["actual"]
         if row["state"] == "settled"
+        else row["upper"]
+        if row["state"] == "bounded"
         else 0
         if row["state"] == "proven_unsent"
         else row["reserved"]
@@ -320,6 +328,34 @@ def reserve(
         _write(p, d)
 
 
+def bind_provider_response(path, attempt, response):
+    """Attach a response to this physical attempt. Its monetary exposure stays unchanged."""
+    with _locked(path) as p:
+        d = _read(p)
+        row = d["entries"].get(attempt)
+        if not row or row["state"] != "reserved" or "response" in row:
+            raise CreditRefusal("physical response already bound or unavailable")
+        row["response"] = response
+        _write(p, d)
+
+
+def confirm_billed_bound(path, *, attempt, request_id, upper, proof):
+    """Tighten a successful request's upper bound after independent verification."""
+    if not _nonnegative_int(upper) or not _identity(proof) or not _identity(request_id):
+        raise CreditRefusal("invalid confirmed usage")
+    with _locked(path) as p:
+        d = _read(p)
+        row = d["entries"].get(attempt)
+        if not row or (row.get("response") or {}).get("request_id") != request_id:
+            raise CreditRefusal("unbound provider billing evidence")
+        if row["state"] == "bounded" and row["upper"] == upper and row["proof"] == proof:
+            return
+        if row["state"] != "reserved" or upper > row["reserved"]:
+            raise CreditRefusal("conflicting confirmed usage")
+        row.update(state="bounded", upper=upper, proof=proof)
+        _write(p, d)
+
+
 def transition(path, *, attempt, state, proof=None, actual=None):
     """Unknown exposure is retained. Only a verified terminal proof releases it.
 
@@ -341,6 +377,8 @@ def transition(path, *, attempt, state, proof=None, actual=None):
             ):
                 return  # same verified terminal receipt is idempotent
             raise CreditRefusal("terminal receipt conflict")
+        if row["state"] == "bounded" and state != "settled":
+            raise CreditRefusal("confirmed usage already exists")
         if state == "unknown":
             row["state"] = state
         elif not _identity(proof):
@@ -351,7 +389,7 @@ def transition(path, *, attempt, state, proof=None, actual=None):
             if not _nonnegative_int(actual):
                 raise CreditRefusal("unknown actual charge")
             row.update(state=state, proof=proof, actual=actual)
-            if actual > row["reserved"]:
+            if actual > row.get("upper", row["reserved"]):
                 d["blocked"] = True
         if _exposure(d) > d["cap"]:
             d["blocked"] = True

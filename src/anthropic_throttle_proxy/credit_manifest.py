@@ -68,7 +68,43 @@ def _read_credential(directory):
         os.close(dfd)
 
 
-def load_systemd_guard(*, environ=None, clock=None):
+def consume_fable_activation(pin, *, directory=None):
+    """Claim a single externally armed activation in the independent runtime directory.
+
+    Both files vanish on reboot. Restoring the home ledger or restarting the
+    gateway cannot mint another activation. One link wins across processes.
+    """
+    if not digest(pin):
+        return False
+    directory = directory or Path(f"/run/user/{os.getuid()}/throttler-fable")
+    try:
+        dfd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        parent = os.fstat(dfd)
+        if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+            raise ValueError("invalid Fable activation directory")
+        source, used = "armed-" + pin, "used-" + pin
+        try:
+            info = os.stat(source, dir_fd=dfd, follow_symlinks=False)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+                or info.st_size != 0
+            ):
+                raise ValueError("invalid Fable activation marker")
+            os.link(source, used, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+        except (FileNotFoundError, FileExistsError):
+            return False
+        os.unlink(source, dir_fd=dfd)
+        return True
+    finally:
+        os.close(dfd)
+
+
+def load_systemd_guard(*, environ=None, clock=None, provider_billing=False):
     """Use only the fixed systemd credential and independently pinned digest.
 
     No credential secret is read here; the existing physical egress fence
@@ -126,8 +162,13 @@ def load_systemd_guard(*, environ=None, clock=None):
         if not isinstance(manifest["rates"], list) or not manifest["rates"]:
             raise ValueError("no attested rates")
         rate_fields = {f.name for f in fields(AttestedRate)}
-        rates = tuple(AttestedRate(**_object(row, rate_fields)) for row in manifest["rates"])
-        if any(not rate.valid_from <= now < rate.valid_until for rate in rates):
+        rates = tuple(
+            AttestedRate(**_object({"pi_adaptive_cache": False, **row}, rate_fields))
+            for row in manifest["rates"]
+        )
+        if not provider_billing and any(
+            not rate.valid_from <= now < rate.valid_until for rate in rates
+        ):
             raise ValueError("stale tariff")
         if not isinstance(manifest["ledger_path"], str):
             raise ValueError("invalid ledger path")

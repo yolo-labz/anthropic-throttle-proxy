@@ -99,3 +99,10 @@ def test_stale_label_never_changes_the_verdict(view, monkeypatch) -> None:
     aged = proxy._weekly_pacing_view()
     assert aged["retry_after_s"] == fresh["retry_after_s"]
     assert aged["fleet_ahead"] == fresh["fleet_ahead"]
+
+
+def test_quarantined_account_leaves_pacing_until_recovered(view, monkeypatch) -> None:
+    monkeypatch.setattr(proxy, "_restored_credentials", {"pppp2222": {"ok": False}})
+    assert list(view(NOW - 60, None)) == ["gmail"]
+    monkeypatch.setitem(proxy._restored_credentials, "pppp2222", {"ok": True})
+    assert view(NOW - 60, None)["proton"]["stale"] is True

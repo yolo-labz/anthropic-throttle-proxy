@@ -591,6 +591,8 @@ ACCOUNT_ROUTING_MODE = (
 # find a usable account. Empty file path or "off" keeps the feature disabled.
 # Explicit promo-only gate, set before any grant-backed routing is enabled.
 PROMOTIONAL_CREDIT_ONLY = os.environ.get("THROTTLE_PROMOTIONAL_CREDIT_ONLY", "0") == "1"
+FABLE_PROVIDER_BILLING = os.environ.get("THROTTLE_FABLE_PROVIDER_BILLING") == "1"
+PI_FABLE_GRANT_ONLY = os.environ.get("THROTTLE_PI_FABLE_GRANT_ONLY", "0") == "1"
 API_KEY_FILE = os.environ.get("THROTTLE_API_KEY_FILE", "").strip()
 _API_KEY_ROUTING_MODE = os.environ.get("THROTTLE_API_KEY_ROUTING", "off").strip().lower()
 API_KEY_ROUTING_MODE = (

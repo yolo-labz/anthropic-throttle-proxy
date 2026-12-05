@@ -58,6 +58,7 @@ class DispatchPermit:
 
     def __init__(self, action: Callable[[], None], calibration=None) -> None:
         self.calibration = calibration
+        self.record_credit_response = None
         self._action = action
         self._active = True
         self._used = False
@@ -96,6 +97,11 @@ class _OffRuntime:
     async def aclose(self) -> None:
         # Off never acquired resources, so app shutdown has nothing to drain.
         pass
+
+    provider_billing_until = None
+
+    def pi_fable_payload(self, selected, body):
+        return None
 
     def reserve(self, *_accounting_args, **_accounting_kwargs):
         # Preserve positional/keyword calls without inspecting accounting inputs.
@@ -235,6 +241,44 @@ class ProspectiveRuntime(_OffRuntime):
             return _OFF_CONTEXT
         return self._reserve(selected, final_body)
 
+    def pi_fable_payload(self, selected, body):
+        from .credit_quote import decode_payload
+
+        guard = self._monetary_guard
+        if guard is None or self._money_closed or not guard.applies(selected):
+            return None
+        rate = guard.rates.get("claude-fable-5-2")
+        if rate is None or not rate.pi_adaptive_cache:
+            return None
+        try:
+            payload = decode_payload(body)
+            return payload if payload["model"] == rate.model else None
+        except CreditRefusal:
+            return None
+
+    @property
+    def provider_billing_until(self):
+        guard = self._monetary_guard
+        if guard is None or not guard.provider_billing or self._money_closed:
+            return None
+        return min(
+            guard.scope.authority_valid_until or guard.scope.expires_at, guard.scope.expires_at
+        )
+
+    @asynccontextmanager
+    async def _provider_paid_request(self, guard):
+        def check_authority():
+            until = self.provider_billing_until
+            if until is None or guard.clock() >= until:
+                raise self._money_refusal()
+
+        check_authority()
+        permit = DispatchPermit(check_authority)
+        try:
+            yield permit
+        finally:
+            permit._active = False
+
     def reserve_owned_credit(self, selected, final_body, *, credential_sha256, api_version):
         """Require actual wire credential proof before reusing the monetary permit."""
         guard = self._monetary_guard
@@ -250,6 +294,15 @@ class ProspectiveRuntime(_OffRuntime):
             raise LocalProspectiveRefusal(
                 ProspectiveRefusal(RefusalReason.UNKNOWN, 60, "credit-grant")
             )
+        if guard.provider_billing:
+            if (
+                selected.topology != "direct"
+                or selected.endpoint != guard.scope.endpoint
+                or selected.internal_probe is not False
+                or self.pi_fable_payload(selected, final_body) is None
+            ):
+                raise self._money_refusal()
+            return self._provider_paid_request(guard)
         return self._reserve_with_money(selected, final_body)
 
     def _money_refusal(self):
@@ -276,6 +329,12 @@ class ProspectiveRuntime(_OffRuntime):
                         token.handoff()
 
                     permit = DispatchPermit(handoff, getattr(token, "calibration", None))
+                    if self._monetary_guard.settlement_directory is not None:
+                        from functools import partial
+
+                        permit.record_credit_response = partial(
+                            self._monetary_guard.record_response, money
+                        )
                     try:
                         yield permit
                     finally:

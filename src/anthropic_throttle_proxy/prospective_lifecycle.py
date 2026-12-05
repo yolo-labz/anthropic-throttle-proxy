@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+from pathlib import Path
 
 from aiohttp import web
 
@@ -30,18 +31,34 @@ async def prospective_context(app: web.Application):
     """Install FIRST: aiohttp tears cleanup contexts down in reverse order."""
     mode = os.environ.get("THROTTLE_PROSPECTIVE_MODE", "off")
     guard = app.get(MONETARY_GUARD_KEY)
-    if (
-        guard is None
-        and config.PROMOTIONAL_CREDIT_ONLY
-        and config.API_KEY_ROUTING_MODE in {"prefer", "overflow"}
-    ):
+    paid = config.PROMOTIONAL_CREDIT_ONLY and config.API_KEY_ROUTING_MODE in {"prefer", "overflow"}
+    provider_billing = config.FABLE_PROVIDER_BILLING
+    if provider_billing and not (config.PI_FABLE_GRANT_ONLY and paid and mode == "off"):
+        raise ValueError("provider-managed billing requires the dedicated funded Fable route")
+    if config.PI_FABLE_GRANT_ONLY and config.API_KEY_ROUTING_MODE != "off":
+        if not paid or config.API_KEY_ROUTING_MODE != "prefer" or not config.LOCAL_API_KEY_SENTINEL:
+            raise ValueError("invalid Pi Fable routing policy")
+        from .credit_manifest import consume_fable_activation
+
+        if not provider_billing:
+            paid = await asyncio.to_thread(
+                consume_fable_activation, os.environ.get("THROTTLE_PROMOTIONAL_GRANT_SHA256")
+            )
+        if not paid:
+            guard = None
+            config.log("Fable grant held: no fresh activation")
+    if paid and guard is None:
         from .credit_manifest import load_systemd_guard
 
-        guard = await asyncio.to_thread(load_systemd_guard)
+        guard = (
+            await asyncio.to_thread(load_systemd_guard, provider_billing=True)
+            if provider_billing
+            else await asyncio.to_thread(load_systemd_guard)
+        )
         app[MONETARY_GUARD_KEY] = guard
     if guard is not None and not isinstance(guard, GrantAdmission):
         raise ValueError("explicit GrantAdmission required")
-    if config.PROMOTIONAL_CREDIT_ONLY and config.API_KEY_ROUTING_MODE in {"prefer", "overflow"}:
+    if paid:
         # The normal executable must NOT start a positive promotional route
         # using the old rolling-spend check alone. A verified composition root
         # must supply the app's existing guard, never infer authority from
@@ -58,6 +75,22 @@ async def prospective_context(app: web.Application):
             or not config.API_KEY_FILE
         ):
             raise ValueError("promotional route requires an explicitly bound app grant")
+    if config.PI_FABLE_GRANT_ONLY and paid:
+        if (
+            set(guard.rates) != {"claude-fable-5-2"}
+            or not guard.rates["claude-fable-5-2"].pi_adaptive_cache
+        ):
+            raise ValueError("Pi Fable requires a dedicated promotional tariff")
+        guard.provider_billing = provider_billing
+    if config.PI_FABLE_GRANT_ONLY and paid and not provider_billing:
+        maximum = None
+        if os.environ.get("THROTTLE_FABLE_CONSOLE_SETTLEMENT") == "1":
+            maximum = int(os.environ["THROTTLE_FABLE_CONSOLE_ACTIVATION_MICROS"])
+            directory = Path(f"/run/user/{os.getuid()}/throttler-fable-confirmed")
+            if not os.statvfs(directory).f_flag & os.ST_RDONLY:
+                raise ValueError("Fable confirmations require a read-only external mount")
+            guard.settlement_directory = directory
+        await asyncio.to_thread(guard.bind_finite_activation, maximum)
     if mode == "off" and guard is None:
         yield
         return

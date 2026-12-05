@@ -105,12 +105,28 @@ class GrantAdmission:
         if len(self.rates) != len(rates):
             raise credit_cycle.CreditRefusal("duplicate rate attestation")
         self.clock = clock or (lambda: int(time.time()))
+        self._activation_remaining = None
+        self.settlement_directory = None
+        self._pending_settlements = {}
+        self.provider_billing = False
+
+    def bind_finite_activation(self, maximum=None):
+        if self._activation_remaining is not None:
+            raise credit_cycle.CreditRefusal("activation already bound")
+        snap = credit_cycle.snapshot(self.path)
+        if snap["blocked"] or snap["cap"] != self.scope.authorized_cap_micros:
+            raise credit_cycle.CreditRefusal("invalid opening exposure")
+        if maximum is not None and (type(maximum) is not int or not 0 < maximum <= snap["cap"]):
+            raise credit_cycle.CreditRefusal("invalid reconciled activation ceiling")
+        self._activation_remaining = (
+            min(snap["remaining"], maximum) if maximum is not None else snap["remaining"]
+        )
 
     def applies(self, selected):
         return getattr(selected, "credential_source", None) == self.scope.credential_source
 
     def _prepare(self, selected, body):
-        from .credit_quote import _validate_payload
+        from .credit_quote import decode_payload
 
         now = self.clock()
         if (
@@ -122,7 +138,7 @@ class GrantAdmission:
             >= min(self.scope.expires_at, self.scope.authority_valid_until or self.scope.expires_at)
         ):
             raise credit_cycle.CreditRefusal("unbound, indirect, probe or expired grant dispatch")
-        payload = _validate_payload(body)
+        payload = decode_payload(body)
         rate = self.rates.get(payload["model"])
         if rate is None:
             raise credit_cycle.CreditRefusal("unknown exact model")
@@ -155,9 +171,54 @@ class GrantAdmission:
             expected_cap=self.scope.authorized_cap_micros,
         )
 
+    async def record_response(self, money, upstream, captured, error):
+        if self.settlement_directory is None or not money._active or not money._sent:
+            return
+        from .credit_reconciliation import response_binding
+
+        def record():
+            binding = response_binding(upstream, captured, error, self.scope.account)
+            if binding:
+                credit_cycle.bind_provider_response(self.path, money.attempt, binding)
+            return binding
+
+        try:
+            binding = await asyncio.to_thread(record)
+        except (OSError, ValueError, TypeError, RecursionError, credit_cycle.CreditRefusal):
+            return  # An unbound response retains the entire reservation.
+        if binding:
+            self._pending_settlements[money.attempt] = (
+                money.quote.upper_bound_micros,
+                binding["request_id"],
+            )
+
+    async def _collect_confirmations(self):
+        from .credit_reconciliation import confirmed
+
+        if not self._pending_settlements or self.settlement_directory is None:
+            return
+        try:
+            accepted = await asyncio.to_thread(
+                confirmed, self.path, self.settlement_directory, self._pending_settlements.copy()
+            )
+        except (OSError, ValueError, TypeError, credit_cycle.CreditRefusal):
+            return
+        for attempt, released in accepted.items():
+            if self._pending_settlements.pop(attempt, None) is not None:
+                self._activation_remaining += released
+
     @asynccontextmanager
     async def reserve(self, selected, body):
         quoted, now = self._prepare(selected, body)
+        # The event loop debits atomically after checking confirmations. Restoring
+        # ledger bytes cannot refund a live activation. Ambiguous and cancelled
+        # attempts retain the complete debit until independent reconciliation.
+        if self._activation_remaining is not None:
+            if quoted.upper_bound_micros > self._activation_remaining:
+                await self._collect_confirmations()
+            if quoted.upper_bound_micros > self._activation_remaining:
+                raise credit_cycle.CreditRefusal("finite activation exhausted")
+            self._activation_remaining -= quoted.upper_bound_micros
         # Each physical attempt has its own immutable final-body/price binding.
         attempt = (
             "physical:"

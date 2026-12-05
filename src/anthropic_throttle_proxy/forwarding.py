@@ -452,6 +452,13 @@ def reconcile_attempt_body(
     if request.method != "POST" or body is None:
         return body, plain
     reconciled = lane_body_for_attempt(request, body, plain)
+    if config.PROMOTIONAL_CREDIT_ONLY and reconciled is not None:
+        runtime = prospective_runtime.get_runtime(request)
+        selected = prospective_runtime.get_selected_dispatch(request)
+        payload = runtime.pi_fable_payload(selected, reconciled)
+        if payload is not None and "service_tier" not in payload:
+            payload["service_tier"] = "standard_only"
+            reconciled = json.dumps(payload, separators=(",", ":")).encode()
     if reconciled is None or reconciled == body:
         return body, plain
     return reconciled, _rebind_headers(plain, len(reconciled))
@@ -562,6 +569,9 @@ async def _forward_once(
                                 _extract_ratelimit(upstream.headers),
                             )
                         result = await _stream_response(request, upstream)
+                        record_credit = getattr(permit, "record_credit_response", None)
+                        if record_credit is not None:
+                            await record_credit(upstream, result[2], result[3])
                         pool_usage = _parse_sse_usage(bytes(result[2])) if result[2] else None
                         calibration.response(
                             result[2], upstream.status, upstream.headers, request.path, result[3]
