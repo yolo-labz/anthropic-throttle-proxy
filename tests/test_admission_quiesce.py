@@ -70,6 +70,7 @@ async def _scenario(monkeypatch, upstream_url: str | None = None):
     try:
         yield client, upstream
     finally:
+        await proxy.resume(None)
         await client.close()
         await up_server.close()
 

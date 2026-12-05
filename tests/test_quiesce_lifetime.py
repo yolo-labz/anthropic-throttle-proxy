@@ -109,6 +109,7 @@ async def test_retry_after_never_exceeds_the_time_left(monkeypatch, clock) -> No
         assert health["admission_closed_remaining_s"] == pytest.approx(2.5)
         clock.now += 2.0  # 0.5 s left: never 0, never past the reopen
         assert (await _refused(client)).headers["retry-after"] == "1"
+    assert not proxy._admission_gate_closed()  # subsequent scenarios start with open admission
 
 
 async def test_a_restarted_gateway_starts_open() -> None:
