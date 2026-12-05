@@ -119,6 +119,14 @@ _RATELIMIT_HEADER_KEYS = (
 )
 
 _ZAI_QUOTA_CODES = {"1308", "1316", "1317"}
+# Z.AI's concurrency refusal ("Rate limit reached for requests"), measured 04/12/2026
+# as every 429 on :8766 during the 00:13–00:53 BRT fleet burst. Width, not quota.
+ZAI_CONCURRENCY_CODE = "1302"
+
+
+def _is_zai_concurrency_refusal(meta: Mapping[str, str] | None) -> bool:
+    """True when a z.ai 429 is the provider's explicit concurrency code (1302)."""
+    return bool(meta) and meta.get("zai-error-code") == ZAI_CONCURRENCY_CODE
 
 
 def _extract_ratelimit(headers: Mapping[str, str]) -> dict[str, str]:
