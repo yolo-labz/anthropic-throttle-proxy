@@ -186,8 +186,8 @@
      labelled as lifetime. #}
   <div class="gauge totals">
     <span class="gauge-label">served since start</span>
-    <div class="gauge-row"><span class="gauge-value">{{ "{:,}".format(served) }}</span></div>
-    <span class="gauge-detail">{{ inflight }} in-flight · {{ queued }} queued
+    <div class="gauge-row"><span class="gauge-value">{{ "{:,}".format(served) if served is not none else "unmeasured" }}</span></div>
+    <span class="gauge-detail">{{ inflight if inflight is not none else "unmeasured" }} in-flight · {{ queued if queued is not none else "unmeasured" }} queued
       {%- if holds %} · <b class="holds" title="Streams answered 200 and held open with SSE keepalives while the proxy retries behind them — counted by neither in-flight nor queued">{{ holds }}</b> held{% endif %}
       {%- if retries %} · {{ retries }} retries{% endif %}
       {%- if disconnects %} · {{ disconnects }} disconnects{% endif %}</span>
@@ -287,7 +287,7 @@
     {% if summary.live %}
     <div class="sum-row sum-live" title="Live load on this proxy process, right now">
       <span class="sum-k">live</span>
-      <span class="sum-v">{{ summary.live.inflight }} in-flight · {{ summary.live.queued }} queued / {{ summary.live.capacity }} slots</span>
+      <span class="sum-v">{{ summary.live.inflight if summary.live.inflight is not none else "unmeasured" }} in-flight · {{ summary.live.queued if summary.live.queued is not none else "unmeasured" }} queued / {{ summary.live.capacity if summary.live.capacity is not none else "unmeasured" }} slots</span>
       {% if summary.throughput %}<span class="sum-sep">·</span><span class="sum-v sum-tps">{{ summary.throughput.value }} {{ summary.throughput.unit }}</span>{% endif %}
     </div>
     {% endif %}
@@ -470,14 +470,14 @@
         </td>
         <td class="num prov-load">
           {% if p.ok %}
-            <span class="load-now">{{ p.inflight }}<span class="load-of">/{{ p.max_concurrent or "—" }}</span></span>
+            <span class="load-now">{{ p.inflight if p.inflight is not none else "—" }}<span class="load-of">/{{ p.max_concurrent if p.max_concurrent is not none else "—" }}</span></span>
             {# Three short lines, never a wrapped sentence: `5,258 served · 2
                queued` broke mid-phrase at every column width this table
                renders in. A queue depth is also the one number here that
                wants its own weight, because it is the only one that means
                "this lane is behind". #}
-            <span class="load-total">{{ "{:,}".format(p.served) }} served</span>
-            {% if p.queued %}<span class="load-q" title="Requests queued waiting for a slot on this provider">{{ p.queued }} queued</span>{% endif %}
+            <span class="load-total">{{ "{:,}".format(p.served) if p.served is not none else "unmeasured" }} served</span>
+            {% if p.queued %}<span class="load-q" title="Requests queued waiting for a slot on this provider">{{ p.queued }} queued</span>{% elif p.queued is none %}<span class="muted">queue unmeasured</span>{% endif %}
           {% else %}<span class="muted">—</span>{% endif %}
         </td>
         <td class="prov-status">

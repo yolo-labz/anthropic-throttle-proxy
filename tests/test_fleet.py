@@ -145,10 +145,13 @@ async def test_refresh_200_non_json_is_not_ok(monkeypatch):
 
 
 def test_parse_health_coerces_type_drift():
-    """A sibling returning null/string values coerces to 0, never raises."""
-    view = fleet._parse_health({"inflight": None, "queued": "4", "served": None})
+    """Integer strings remain admissible. Missing or malformed counts stay unknown."""
+    view = fleet._parse_health(
+        {"inflight": None, "queued": "4", "served": 0, "max_concurrent": True}
+    )
     assert view["ok"] is True
-    assert view["inflight"] == 0 and view["queued"] == 4
+    assert view["inflight"] is None and view["queued"] == 4
+    assert view["served"] == 0 and view["max_concurrent"] is None
 
 
 async def test_concurrent_refresh_single_flights(monkeypatch):

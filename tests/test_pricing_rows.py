@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from anthropic_throttle_proxy import metrics, pricing, proxy
 
 
@@ -34,8 +36,7 @@ def test_mimo_pro_row_matches_official_card() -> None:
     }
 
 
-def test_ultraspeed_wins_over_pro_prefix() -> None:
-    """Prefix order is load-bearing: `mimo-v2.6-pro:…` must not claim ultraspeed."""
+def test_ultraspeed_and_pro_have_distinct_cards() -> None:
     ultra = pricing._pricing_for("mimo-v2.6-pro-ultraspeed")
     assert ultra is not None and ultra["input"] == 4.35 and ultra["output"] == 8.70
     pro = pricing._pricing_for("mimo-v2.6-pro:high")
@@ -69,7 +70,7 @@ def test_record_usage_unknown_model_counts_tokens_but_no_usd() -> None:
             {"usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}}
         ).encode()
     )
-    model = "unknown-pricing-model-xyz"
+    model = "mimo-v2.6-flash-unpriced"
     before_cost = _counter(model, "anthropic_cost_usd_total", {"model": model, "kind": "input"})
     before_spend = _counter(
         model,
@@ -104,7 +105,15 @@ def test_record_usage_mimo_model_prices_from_the_card() -> None:
     captured = bytearray(
         json.dumps({"usage": {"prompt_tokens": 1_000_000, "completion_tokens": 1_000_000}}).encode()
     )
-    model = "mimo-v2.6-flash-cost-contract"
+    model = "mimo-v2.6-flash"
+
+    def current(kind: str) -> float:
+        return _counter(model, "anthropic_cost_usd_total", {"model": model, "kind": kind})
+
+    before_input, before_output = current("input"), current("output")
+    before_spend = _counter(
+        model, "anthropic_spend_usd_total", {"lane": "lane-1", "seat": "seat-1", "model": model}
+    )
     proxy._record_usage(model, model, captured, "v1/chat/completions", seat="seat-1", lane="lane-1")
     input_cost = metrics.REGISTRY.get_sample_value(
         "anthropic_cost_usd_total", {"model": model, "kind": "input"}
@@ -115,20 +124,12 @@ def test_record_usage_mimo_model_prices_from_the_card() -> None:
     spend = metrics.REGISTRY.get_sample_value(
         "anthropic_spend_usd_total", {"lane": "lane-1", "seat": "seat-1", "model": model}
     )
-    assert input_cost is not None and abs(input_cost - 0.14) < 1e-9
-    assert output_cost is not None and abs(output_cost - 0.28) < 1e-9
-    assert spend is not None and abs(spend - 0.42) < 1e-9
+    assert input_cost is not None and abs(input_cost - before_input - 0.14) < 1e-9
+    assert output_cost is not None and abs(output_cost - before_output - 0.28) < 1e-9
+    assert spend is not None and abs(spend - before_spend - 0.42) < 1e-9
 
 
-def test_fable_52_row_wins_over_the_legacy_fable_5_prefix() -> None:
-    """Fable 5.2 is cheaper than 5.1 on every kind, and prefix order decides.
-
-    ``_pricing_for`` walks ``PRICING`` in insertion order and matches by prefix, so
-    a missing 5.2 row silently billed every 5.2 request at the legacy Fable 5 card
-    (10 / 50 / 1.00): input +25 %, output +25 %, cache read +400 %. Measured
-    10/11/2026 against platform.claude.com/docs/en/about-claude/pricing — the
-    official card is 8 / 40 / 0.20 for hits, 10 for a 5-minute cache write.
-    """
+def test_fable_52_uses_its_own_official_card() -> None:
     assert pricing._pricing_for("claude-fable-5-2") == {
         "input": 8.0,
         "output": 40.0,
@@ -142,3 +143,43 @@ def test_fable_52_row_wins_over_the_legacy_fable_5_prefix() -> None:
     # The older rows keep their own cards, so the fix is not a blanket rewrite.
     assert pricing._pricing_for("claude-fable-5-1")["output"] == 50.0
     assert pricing._pricing_for("claude-fable-5")["cache_read"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "claude-opus-5-6",
+        "claude-sonnet-5-7",
+        "claude-fable-5-3",
+        "mimo-v2.6-pro-max",
+        "claude-opus-5-5-unpriced-example",
+        "mimo-v2.6-pro:other",
+        "claude-fable-5-2[1m]-free",
+        "claude-haiku-5-5@unlisted",
+    ],
+)
+def test_an_unlisted_version_has_no_price(model):
+    assert pricing._pricing_for(model) is None
+    assert pricing.rates_for_usage(model, {"input": 10, "output": 1}) is None
+
+
+@pytest.mark.parametrize(
+    ("model", "row"),
+    [
+        ("claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-opus-5-5-20261101", "claude-opus-5-5"),
+        ("claude-lane/claude-fable-5-2:high", "claude-fable-5-2"),
+        ("claude-opus-4-7[1m]", "claude-opus-4-7"),
+        ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5"),
+        ("MiMo-V2.6-Flash", "mimo-v2.6-flash"),
+        ("claude-fable-5-20261101", "claude-fable-5"),
+    ],
+)
+def test_a_listed_id_with_a_snapshot_or_routing_suffix_keeps_its_row(model, row):
+    assert pricing._pricing_for(model) is pricing.PRICING[row]
+
+
+def test_tier_lookup_uses_the_same_exact_model_id():
+    usage = {"input": 100_001}
+    assert pricing.rates_for_usage("claude-haiku-5-5-free", usage) is None
+    assert pricing.rates_for_usage("claude-lane/claude-haiku-5-5[1m]:max", usage)["input"] == 0.50

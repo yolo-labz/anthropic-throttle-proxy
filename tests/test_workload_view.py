@@ -65,6 +65,15 @@ async def test_selected_workload_replaces_local_zero_and_refusal(workload):
     assert "workload_label" not in raw  # display policy cannot rewrite raw readers
 
 
+async def test_partial_workload_retains_observed_zero_and_unknown_counts(workload):
+    workload.update(fleet._parse_health({"queued": 0}))
+    view = await routes._collect_view()
+    assert view["summary"]["live"] == {"queued": 0, "inflight": None, "capacity": None}
+    assert "unmeasured in-flight · 0 queued · unmeasured served" in view["status"]["detail"]
+    html = render_stats(**view)
+    assert "unmeasured served" in html and "None" not in view["status"]["detail"]
+
+
 async def test_old_proxy_runtime_does_not_replace_client_accounting(workload):
     workload.pop("throughput", None)
     view = await routes._collect_view()

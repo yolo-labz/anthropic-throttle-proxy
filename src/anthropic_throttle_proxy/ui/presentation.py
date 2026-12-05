@@ -175,8 +175,11 @@ def apply_workload(view: dict, config: dict, fleet: list[dict]) -> None:
         return
     view["workload_available"] = True
     for key in ("inflight", "queued", "served", "max_concurrent"):
-        view[key] = row.get(key, 0)
-    view["holds"] = row.get("keepalive_holds_active", 0)
+        view[key] = row.get(key)
+    view["holds"] = row.get("keepalive_holds_active")
+    counts = [
+        view[k] if view[k] is not None else "unmeasured" for k in ("inflight", "queued", "served")
+    ]
     refused = row.get("upstream_auth_ok") is False
     view["status"] = {
         "level": "warn" if refused else "idle",
@@ -184,8 +187,8 @@ def apply_workload(view: dict, config: dict, fleet: list[dict]) -> None:
         "since": "",
         "binding": None,
         "detail": (
-            f"{name}: {view['inflight']} in-flight · {view['queued']} queued · "
-            f"{view['served']} served; quota and model eligibility are separate below"
+            f"{name}: {counts[0]} in-flight · {counts[1]} queued · "
+            f"{counts[2]} served; quota and model eligibility are separate below"
         ),
     }
 
@@ -342,9 +345,9 @@ def capacity_summary(view: dict) -> dict:
     if not (view.get("show_local", True) or view.get("workload_available")):
         return summary
     summary["live"] = {
-        "inflight": int(view.get("inflight") or 0),
-        "queued": int(view.get("queued") or 0),
-        "capacity": int(view.get("max_concurrent") or 0),
+        "inflight": view.get("inflight"),
+        "queued": view.get("queued"),
+        "capacity": view.get("max_concurrent"),
     }
     summary["throughput"] = _measured_throughput(view.get("tps"))
     return summary

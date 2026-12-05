@@ -67,3 +67,28 @@ async def test_same_publication_still_shares_one_capture(summary_file):
     first = await collector(bound)
     assert await collector(bound) is first  # the 10 s poll budget is unchanged
     assert await collector() is first
+
+
+async def test_failed_capture_does_not_publish_its_generation_or_history(summary_file, monkeypatch):
+    collector = observatory_live.LiveCollector()
+    _publish(summary_file, "2026-11-08T23:40:00Z")
+    first = await collector()
+    previous = collector.previous
+    _publish(summary_file, "2026-11-08T23:50:00Z")
+    bound, _error = usage._read(summary_file)
+    assert bound is not None
+
+    def fail_after_history(process, report, oauth, summary, previous, comparisons):
+        comparisons.latest.clear()
+        comparisons.latest[("failed",)] = ({}, {})
+        raise ValueError("capture failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(observatory_live, "assemble_live", fail_after_history)
+        with pytest.raises(ValueError, match="capture failed"):
+            await collector(bound)
+    assert collector.cached is first and collector.previous is previous
+    assert ("failed",) not in collector.comparisons.latest
+    recovered = await collector(bound)
+    assert _as_of(recovered) == min(bound.generated_at, bound.window_end).timestamp()
+    assert await collector(bound) is recovered

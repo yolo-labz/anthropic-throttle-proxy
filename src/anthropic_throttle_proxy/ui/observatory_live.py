@@ -7,6 +7,7 @@ import json
 import stat
 import time
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -95,12 +96,16 @@ class LiveCollector:
             report, summary = await asyncio.to_thread(_retained_sources)
         else:
             report = await asyncio.to_thread(_retained_lane_report)
-        self.cached_summary = summary
         process = collect_process_inputs(source_key=PROCESS_SOURCE, observed_at=time.time())
+        comparisons = deepcopy(self.comparisons)
         result = assemble_live(
-            process, report, _oauth_observations(), summary, self.previous, self.comparisons
+            process, report, _oauth_observations(), summary, self.previous, comparisons
         )
+        self.cached = result
+        self.cached_summary = summary
         self.previous = process.snapshot
+        self.comparisons = comparisons
+        self.captured_monotonic = time.monotonic()
         return result
 
     async def __call__(self, summary: Any = _SUMMARY_UNSET) -> dict[str, Any]:
@@ -111,8 +116,7 @@ class LiveCollector:
                 self.cached_summary
             )
             if self.cached is None or other or time.monotonic() - self.captured_monotonic >= 10:
-                self.cached = await self.capture(summary)
-                self.captured_monotonic = time.monotonic()
+                return await self.capture(summary)
             return self.cached
 
 

@@ -143,7 +143,8 @@ def test_dashboard_marks_a_dead_key_crit_not_healthy():
     assert row["err"] == "Incorrect API key provided"
 
 
-def test_dashboard_leaves_a_client_key_sibling_healthy():
+def test_dashboard_keeps_client_key_sibling_reachable_with_auth_unmeasured():
     row = _sibling(upstream_auth_ok=None)
-    assert row["level"] == "healthy"
+    assert row["ok"] is True and row["dns_ok"] is True
+    assert row["level"] == "idle"
     assert row["auth_dead"] is False

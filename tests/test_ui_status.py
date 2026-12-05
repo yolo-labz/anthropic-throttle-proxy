@@ -286,14 +286,31 @@ def test_build_providers_appends_fleet_siblings():
     assert [r["name"] for r in rows] == ["anthropic", "kimi", "glm"]
     kimi = rows[1]
     assert kimi["kind"] == "sibling" and kimi["ok"] is True and kimi["served"] == 18
-    assert kimi["level"] == "healthy"
+    assert kimi["level"] == "idle"  # transport alone supplies no credential verdict
     glm = rows[2]
     # A failed sibling probe maps to "idle" (grey), NOT "throttled" — a dead lane
     # must be visually distinct from the primary's real rate-limited state, which
     # is also "throttled". (Codex/Throttle #156 review, near-blocker.)
     assert glm["ok"] is False and glm["level"] == "idle" and glm["err"] == "sibling unreachable"
     assert glm["level"] != rows[0]["level"]  # dead sibling != rate-limited primary
-    assert glm["served"] == 0  # missing numeric fields coerce to 0, never KeyError
+    assert glm["served"] is None
+
+
+def test_sibling_health_renders_missing_observations_and_keeps_measured_zero():
+    from anthropic_throttle_proxy import fleet
+
+    sibling = {"name": "test", **fleet._parse_health({"inflight": 0})}
+    row = routes._sibling_provider_row(sibling)
+    assert row["level"] == "idle"
+    table = _render_stats(providers=[row])
+    assert "unmeasured served" in table and "queue unmeasured" in table
+    assert '0<span class="load-of">/—' in table
+    assert "transport ok" in table and "prov-healthy" not in table
+    sibling.update(upstream_auth_ok=True, upstream_egress_ok=True, max_concurrent=0, served=0)
+    row = routes._sibling_provider_row(sibling)
+    assert row["level"] == "healthy"
+    table = _render_stats(providers=[row])
+    assert "0 served" in table and 'class="load-of">/0' in table
 
 
 def _rows(lane_ids_by_family, statuses=None):

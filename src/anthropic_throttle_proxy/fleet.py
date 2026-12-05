@@ -53,21 +53,19 @@ def parse_spec(raw: str) -> list[tuple[str, str]]:
     return out
 
 
-def _safe_int(value: Any, default: int = 0) -> int:
-    """Coerce a JSON scalar to int; bad/missing → default. Schema-drift guard.
-
-    Type-narrowed via isinstance so no lint suppression is needed (the
-    dashboard must never raise on a sibling returning ``{"inflight": null}``
-    or a string).
-    """
-    if isinstance(value, bool):  # bool is an int subclass — keep explicit
-        return int(value)
-    if isinstance(value, (int, float, str, bytes)):
+def observed_count(value: Any) -> int | None:
+    """A nonnegative integer reading, including integers encoded as JSON strings."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    if isinstance(value, (int, float, str)):
         try:
-            return int(value)
+            count = int(value)
         except ValueError:
-            return default
-    return default
+            return None
+        return count if count >= 0 else None
+    return None
 
 
 def _parse_health(body: Any, status: int = 200) -> dict[str, Any]:
@@ -75,8 +73,7 @@ def _parse_health(body: Any, status: int = 200) -> dict[str, Any]:
 
     Only the stable, fleet-relevant fields are kept — the dashboard does not
     need the full per-bearer tree (that lives on the sibling's own /ui).
-    Type-tolerant: a sibling returning ``{"inflight": null}`` or a string
-    coerces to 0 rather than raising into the render path.
+    Missing and malformed readings stay unknown.
     """
     if not isinstance(body, dict):
         return {"ok": False, "status": 200, "err": "non-json health body"}
@@ -84,10 +81,10 @@ def _parse_health(body: Any, status: int = 200) -> dict[str, Any]:
         "ok": status == 200,
         "status": status,
         "err": str(body.get("upstream_egress_error") or f"http {status}") if status != 200 else "",
-        "inflight": _safe_int(body.get("inflight")),
-        "queued": _safe_int(body.get("queued")),
-        "served": _safe_int(body.get("served")),
-        "max_concurrent": _safe_int(body.get("max_concurrent")),
+        "inflight": observed_count(body.get("inflight")),
+        "queued": observed_count(body.get("queued")),
+        "served": observed_count(body.get("served")),
+        "max_concurrent": observed_count(body.get("max_concurrent")),
         "queue_mode": str(body.get("queue_mode") or ""),
         "upstream": str(body.get("upstream") or ""),
         # Review B3: tri-state, like upstream_auth_ok below. A MISSING key is
@@ -99,9 +96,9 @@ def _parse_health(body: Any, status: int = 200) -> dict[str, Any]:
         "upstream_auth_ok": body.get("upstream_auth_ok"),
         "upstream_auth_error": str(body.get("upstream_auth_error") or ""),
         "throughput": body.get("throughput"),  # validated before gauge arithmetic
-        "keepalive_holds_active": _safe_int(body.get("keepalive_holds_active")),
-        "client_disconnects": _safe_int(body.get("client_disconnects")),
-        "upstream_retries": _safe_int(body.get("upstream_retries")),
+        "keepalive_holds_active": observed_count(body.get("keepalive_holds_active")),
+        "client_disconnects": observed_count(body.get("client_disconnects")),
+        "upstream_retries": observed_count(body.get("upstream_retries")),
     }
 
 

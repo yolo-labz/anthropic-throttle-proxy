@@ -611,7 +611,7 @@ def _provider_label(upstream: str) -> str:
 
 def _sibling_provider_row(f: dict) -> dict:
     """One provider row for a configured sibling proxy's health probe."""
-    ok = bool(f.get("ok"))
+    ok = f.get("ok") is True
     # A sibling can be reachable, resolve DNS, and still be unable to serve
     # one request because its own key is dead — the Kimi lane rendered
     # "HEALTHY egress ok" for weeks that way (04/08/2026). Auth is the
@@ -629,8 +629,10 @@ def _sibling_provider_row(f: dict) -> dict:
     # lane is never pixel-identical to a rate-limited-but-serving primary
     # ("throttled", red dot).
     level = "idle"
-    if ok:
-        level = "crit" if auth_dead else "healthy"
+    if ok and (auth_dead or sibling_dns is False):
+        level = "crit"
+    elif ok and sibling_dns is True and f.get("upstream_auth_ok") is True:
+        level = "healthy"
     return {
         "name": sibling_name,
         "icon": _provider_icon(sibling_name),
@@ -640,10 +642,10 @@ def _sibling_provider_row(f: dict) -> dict:
         "dns_ok": sibling_dns,
         "dns_note": "sibling probe — reachability, not auth/inference",
         "egress_ok": sibling_dns,  # compat alias; DNS/reachability semantics
-        "inflight": int(f.get("inflight") or 0),
-        "queued": int(f.get("queued") or 0),
-        "served": int(f.get("served") or 0),
-        "max_concurrent": int(f.get("max_concurrent") or 0),
+        "inflight": _fleet.observed_count(f.get("inflight")),
+        "queued": _fleet.observed_count(f.get("queued")),
+        "served": _fleet.observed_count(f.get("served")),
+        "max_concurrent": _fleet.observed_count(f.get("max_concurrent")),
         "level": level,
         "auth_dead": auth_dead,
         "err": str(f.get("err") or "")
