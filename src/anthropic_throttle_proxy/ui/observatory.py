@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -257,6 +258,38 @@ class _PinnedSummaryUnavailable(Exception):
     """The existing loader cannot resolve the requested immutable generation."""
 
 
+# Generations this process actually loaded, oldest first. A frozen link that
+# pointed at an incident snapshot used to die the moment the feed published the
+# next cut; retaining the bytes this process already read keeps the link usable
+# and states a real horizon instead of an unbounded promise (audit 05/12/2026).
+RETAINED_GENERATIONS = 8
+_retained: OrderedDict[str, us.Summary] = OrderedDict()
+_retained_lock = threading.Lock()
+
+
+def _retain(summary: us.Summary) -> None:
+    digest = summary.loaded_sha256
+    if digest is None:
+        return
+    with _retained_lock:
+        _retained[digest] = summary
+        _retained.move_to_end(digest)
+        while len(_retained) > RETAINED_GENERATIONS:
+            _retained.popitem(last=False)
+
+
+def _retained_summary(digest: str) -> us.Summary | None:
+    with _retained_lock:
+        return _retained.get(digest)
+
+
+def _unavailable_reason() -> str:
+    return (
+        "Pinned Observatory summary unavailable: this process retains its last "
+        f"{RETAINED_GENERATIONS} published generations."
+    )
+
+
 def view(
     query: Mapping[str, str], now: float | None = None, *, frozen_sha256: str | None = None
 ) -> dict[str, Any]:
@@ -270,16 +303,22 @@ def view(
             "error": "No published usage summary is configured for this process.",
         }
     summary, error = usage._read(path)
+    if summary is not None:
+        _retain(summary)
     if frozen_sha256 is not None:
-        # ponytail: compare only the loaded digest in the existing read. No archive or fallback.
         if summary is None or summary.loaded_sha256 != frozen_sha256:
-            raise _PinnedSummaryUnavailable
+            # The live file already rotated past the pin; serve the retained
+            # generation when this process read it, never a re-read guess.
+            summary = _retained_summary(frozen_sha256)
+            if summary is None:
+                raise _PinnedSummaryUnavailable
         pinned = build_view(summary, query, now=summary.generated_at.timestamp())
         pin = {"mode": "frozen", "as_of": frozen_sha256}
         pinned.update(
             frozen=True,
             captured_at=None,
             source_age=None,
+            retained_generations=RETAINED_GENERATIONS,
             clear_url="/ui/observatory?" + urlencode(pin),
             current_url="/ui/observatory?" + urlencode(pinned["selected"]),
         )
@@ -338,7 +377,7 @@ async def index(request: web.Request) -> web.Response:
             context = await asyncio.to_thread(view, selected, frozen_sha256=frozen_sha256)
     except _PinnedSummaryUnavailable:
         raise web.HTTPNotFound(
-            text="Pinned Observatory summary unavailable or expired.",
+            text=_unavailable_reason(),
             headers={"Cache-Control": "no-store"},
         ) from None
     except _InvalidSelection as exc:

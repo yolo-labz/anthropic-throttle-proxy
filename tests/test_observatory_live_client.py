@@ -17,7 +17,8 @@ import {readFileSync} from 'node:fs';
 
 const js = readFileSync(process.env.N21_MODULE);
 const uri = 'data:text/javascript;base64,' + js.toString('base64');
-const {startObservatoryLive, applyObservatoryLiveRows, flushObservatoryLive} = await import(uri);
+const {startObservatoryLive, applyObservatoryLiveRows, flushObservatoryLive,
+  formatOperatorTime} = await import(uri);
 const epoch = 1_700_000_000;
 const endpoint = '/ui/fixture-live';
 const section = 'data-observatory-live-section';
@@ -38,6 +39,7 @@ function leaf(attrs = {}, content = '') {
     get ownerDocument() { return this.doc ?? this.parent?.ownerDocument; },
     getAttribute(name) { return this.attrs[name] ?? null; },
     setAttribute(name, value) { this.attrs[name] = String(value); },
+    removeAttribute(name) { delete this.attrs[name]; },
     matches(selector) {
       return Array.from(selector.matchAll(/\[([^\]]+)\]/g), match => match[1])
         .every(name => Object.hasOwn(this.attrs, name));
@@ -86,6 +88,10 @@ function setup() {
   const percent = leaf({[field]: 'used_percent'}, 'SSR percentage');
   const observed = leaf({[field]: 'observed_at'}, 'SSR observation');
   const resetValue = leaf({[field]: 'reset_at'}, 'SSR reset');
+  // The real template renders these two slots as <time>, which is where the
+  // canonical epoch stays while the visible label moves to the operator zone.
+  observed.localName = 'time';
+  resetValue.localName = 'time';
   const gauge = leaf({[section]: 'gauges', [key]: 'queued'});
   const value = leaf({[field]: 'value'});
   const complex = leaf({[field]: 'label'});
@@ -423,8 +429,10 @@ const cases = {
     assert.equal(f.frames.length, 2);
     assert.deepEqual(f.beforeApply[1], held);
     assert.equal(f.percent.textContent, '93');
-    assert.equal(f.observed.textContent, new Date((epoch + 10) * 1000).toISOString());
-    assert.equal(f.resetValue.textContent, new Date((epoch + 130) * 1000).toISOString());
+    assert.equal(f.observed.textContent, formatOperatorTime(epoch + 10));
+    assert.equal(f.resetValue.textContent, formatOperatorTime(epoch + 130));
+    assert.equal(f.observed.getAttribute('datetime'),
+      new Date((epoch + 10) * 1000).toISOString());
     assert.equal(f.inspect.parent.children[0], f.inspect);
     assert.equal(f.calls.length, 2, 'focus release flushes without another request');
     f.stop();
@@ -514,8 +522,10 @@ const cases = {
   async timestampFieldsAndStaleClock() {
     const f = setup(), snapshot = windowSnapshot(90);
     applyObservatoryLiveRows(f.root, snapshot);
-    assert.equal(f.observed.textContent, new Date(epoch * 1000).toISOString());
-    assert.equal(f.resetValue.textContent, new Date((epoch + 120) * 1000).toISOString());
+    assert.equal(f.observed.textContent, formatOperatorTime(epoch));
+    assert.equal(f.resetValue.textContent, formatOperatorTime(epoch + 120));
+    assert.equal(f.resetValue.getAttribute('datetime'),
+      new Date((epoch + 120) * 1000).toISOString());
     const bad = windowSnapshot(93, 10);
     bad.subscriptions[0].reset_at = 'not-an-epoch';
     assert.throws(() => applyObservatoryLiveRows(f.root, bad));
@@ -525,7 +535,7 @@ const cases = {
     const stop = startObservatoryLive({root: f.root, endpoint});
     await nextReply(f, snapshot, 0);
     assert.match(f.count.textContent, /Retained reset; observation is stale/);
-    assert.equal(f.resetValue.textContent, new Date((epoch + 120) * 1000).toISOString());
+    assert.equal(f.resetValue.textContent, formatOperatorTime(epoch + 120));
     stop();
   },
   async predicateFailurePreservesPending() {

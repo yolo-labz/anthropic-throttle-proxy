@@ -1,5 +1,5 @@
 import {startObservatoryLive, applyObservatoryLiveRows, flushObservatoryLive, inspecting,
-  announceObservatoryLive} from './observatory_live.js';
+  announceObservatoryLive, formatOperatorTime, canonicalTime} from './observatory_live.js';
 import {createObservatoryLiveChartRenderer} from './observatory_live_charts.js';
 
 const SECTION = 'data-observatory-live-section';
@@ -15,8 +15,13 @@ const element = (doc, tag, value, attrs = {}) => {
   for (const [key, val] of Object.entries(attrs)) node.setAttribute(key, String(val));
   return node;
 };
-const clock = epoch => typeof epoch === 'number' && Number.isFinite(epoch) ?
-  new Date(epoch * 1000).toISOString() : 'Unavailable';
+const clock = value => formatOperatorTime(value);
+const stamp = (doc, field, value) => {
+  const canonical = canonicalTime(value);
+  const attrs = {'data-observatory-live-field': field};
+  if (canonical) attrs.title = canonical;
+  return element(doc, 'span', clock(value), attrs);
+};
 const scope = row => Object.entries(row.scope ?? {}).map(([key, value]) => key + ': ' + value).join(' · ');
 const identity = row => JSON.stringify([row.source_key, row.key]);
 
@@ -36,8 +41,9 @@ function measurementRows(root, payload) {
       state.append(element(doc, 'span', row.status, {'data-observatory-live-field': 'status'}));
       state.append(doc.createTextNode(' · '));
       state.append(element(doc, 'span', row.reason ?? '', {'data-observatory-live-field': 'reason'}));
-      tr.append(state, element(doc, 'td', scope(row) + ' · ' + row.source_key),
-        element(doc, 'td', clock(row.observed_at), {'data-observatory-live-field': 'observed_at'}));
+      const observedCell = element(doc, 'td');
+      observedCell.append(stamp(doc, 'observed_at', row.observed_at));
+      tr.append(state, element(doc, 'td', scope(row) + ' · ' + row.source_key), observedCell);
       body.append(tr);
     }
   }
@@ -69,7 +75,7 @@ function subscriptionRows(root, payload) {
       tr.append(state);
       for (const field of ['observed_at', 'reset_at']) {
         const cell = element(doc, 'td');
-        cell.append(element(doc, 'span', clock(row[field]), {'data-observatory-live-field': field}));
+        cell.append(stamp(doc, field, row[field]));
         tr.append(cell);
       }
       body.append(tr);

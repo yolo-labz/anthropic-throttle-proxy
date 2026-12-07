@@ -26,6 +26,24 @@ const active = new WeakMap();
 export const LIVE_CONTROLS = '[data-observatory-resume-live],[data-observatory-pause-live]';
 export const inspecting = (root, doc) => root.contains(doc.activeElement) &&
   !doc.activeElement.matches?.(LIVE_CONTROLS);
+// Operator-zone labels. The canonical epoch stays in the payload and in a
+// <time datetime>; the visible label is the reader's own zone with an explicit
+// date, so a reset that crosses midnight cannot be read as "today" and an
+// unlabelled UTC string cannot be read as local time (project audit,
+// 05/12/2026).
+export const operatorZone = () => {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
+  catch { return 'UTC'; }
+};
+export const canonicalTime = value => epoch(value) ? new Date(value * 1000).toISOString() : null;
+export function formatOperatorTime(value, zone = operatorZone()) {
+  if (!epoch(value)) return 'Unavailable';
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    timeZoneName: 'short',
+  }).format(new Date(value * 1000));
+}
 const noop = () => undefined;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = value => typeof value === 'string' && value.trim() !== '';
@@ -129,11 +147,13 @@ function updateRows(root, indices) {
       if (!fields.includes(field) || slot.closest(ROW) !== card) continue;
       if (!row && ['label', 'unit'].includes(field)) continue;
       const value = row?.[field];
-      const text = ['observed_at', 'reset_at'].includes(field) && epoch(value) ? new Date(value * 1000).toISOString() :
+      const stamped = ['observed_at', 'reset_at'].includes(field);
+      const canonical = stamped ? canonicalTime(value) : null;
+      const text = canonical ? formatOperatorTime(value) :
         value ?? (field === 'reason' ? '' : field === 'status' ? 'unavailable' : 'Unavailable');
       setText(slot, text);
-      if (slot.localName === 'time' && ['observed_at', 'reset_at'].includes(field)) {
-        if (epoch(value)) slot.setAttribute('datetime', text);
+      if (slot.localName === 'time' && stamped) {
+        if (canonical) slot.setAttribute('datetime', canonical);
         else slot.removeAttribute('datetime');
       }
     }

@@ -142,7 +142,10 @@ async def test_navigation_keeps_the_digest_until_return_to_current(fixture):
     frozen = await fixture.get(freeze_href)
     assert frozen.status == 200 and frozen.headers["Cache-Control"] == "no-store"
     assert "Frozen snapshot" in frozen.text and "Request time not recorded" in frozen.text
-    assert "No archive is kept" in frozen.text
+    assert (
+        f"This process keeps its last {ob.RETAINED_GENERATIONS} published generations."
+        in frozen.text
+    )
     assert "Manual snapshot" not in frozen.text and "Page captured" not in frozen.text
     assert "Source within one hour" not in frozen.text and "Source age" not in frozen.text
     nav = Navigation(frozen.text)
@@ -168,13 +171,15 @@ async def test_navigation_keeps_the_digest_until_return_to_current(fixture):
     assert_selection(return_href, FILTERS)
     new_digest = fixture.publish(23)
     stale_submit = await fixture.get(nav.form["action"] + "?" + urlencode(nav.controls))
-    assert stale_submit.status == 404 and new_digest not in stale_submit.text
-    assert stale_submit.headers["Cache-Control"] == "no-store"
+    # The pin still resolves: this process read that generation before it rotated.
+    assert stale_submit.status == 200 and stale_submit.headers["Cache-Control"] == "no-store"
+    assert digest in stale_submit.text and "<td>7</td>" in stale_submit.text
+    assert new_digest not in stale_submit.text and "<td>23</td>" not in stale_submit.text
     returned = await fixture.get(return_href)
     assert returned.status == 200 and new_digest in returned.text and "<td>23</td>" in returned.text
 
 
-async def test_frozen_replay_is_stable_then_unavailable_after_rotation(fixture):
+async def test_frozen_replay_survives_a_rotation(fixture):
     a = fixture.publish(7)
     params = FILTERS | dict(mode="frozen", as_of=a)
     first = await fixture.get(params)
@@ -193,25 +198,36 @@ async def test_frozen_replay_is_stable_then_unavailable_after_rotation(fixture):
     # Same displayed timestamps and same filters, but B has different aggregate bytes.
     b = fixture.publish(23)
     assert a != b
-    unavailable = await fixture.get(params)
-    assert unavailable.status == 404
-    assert unavailable.text == "Pinned Observatory summary unavailable or expired."
-    assert unavailable.headers["Cache-Control"] == "no-store"
-    assert b not in unavailable.text and "<td>23</td>" not in unavailable.text
+    retained = await fixture.get(params)
+    assert retained.status == 200 and retained.headers["Cache-Control"] == "no-store"
+    assert a in retained.text and "<td>7</td>" in retained.text
+    assert b not in retained.text and "<td>23</td>" not in retained.text
     current = await fixture.get(FILTERS)
     assert current.status == 200 and b in current.text and "<td>23</td>" in current.text
     assert "Source older than one day" in current.text
-    assert len(fixture.reads) == 4  # One existing loader call per request, no historical lookup.
+    # One existing loader call per request; retention adds no historical read.
+    assert len(fixture.reads) == 4
+
+
+async def test_retention_horizon_is_bounded(fixture):
+    digests = []
+    for count in range(1, ob.RETAINED_GENERATIONS + 3):
+        digests.append(fixture.publish(count))
+        assert (await fixture.get(FILTERS)).status == 200  # the live read a freeze follows
+    for digest in digests[-ob.RETAINED_GENERATIONS :]:
+        response = await fixture.get(FILTERS | dict(mode="frozen", as_of=digest))
+        assert response.status == 200 and digest in response.text
+    for digest in digests[: -ob.RETAINED_GENERATIONS]:
+        expired = await fixture.get(FILTERS | dict(mode="frozen", as_of=digest))
+        assert expired.status == 404 and expired.text == ob._unavailable_reason()
+        assert expired.headers["Cache-Control"] == "no-store"
 
 
 async def test_frozen_missing_file_does_not_show_a_live_empty_state(fixture):
     a = fixture.publish(7)
     fixture.path.unlink()
     response = await fixture.get(FILTERS | dict(mode="frozen", as_of=a))
-    assert (response.status, response.text) == (
-        404,
-        "Pinned Observatory summary unavailable or expired.",
-    )
+    assert (response.status, response.text) == (404, ob._unavailable_reason())
     assert response.headers["Cache-Control"] == "no-store"
     assert len(fixture.reads) == 1
 
@@ -220,7 +236,7 @@ async def test_wrong_digest_does_not_disclose_current_summary(fixture):
     digest = fixture.publish(7)
     response = await fixture.get(FILTERS | dict(mode="frozen", as_of="0" * 64))
     assert response.status == 404 and response.headers["Cache-Control"] == "no-store"
-    assert response.text == "Pinned Observatory summary unavailable or expired."
+    assert response.text == ob._unavailable_reason()
     assert digest not in response.text and len(fixture.reads) == 1
 
 

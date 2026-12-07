@@ -12,6 +12,7 @@ JavaScript module, per the dashboard's standing invariant.
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 from typing import NamedTuple
 
 from .. import history as _history
@@ -121,6 +122,24 @@ def _saturation_series(points: list[_history.Point]) -> list[float]:
 
 def _fmt_rate(v: float) -> str:
     return f"{v:.0f}" if v >= 10 else f"{v:.1f}"
+
+
+def _span_label(points: list[_history.Point]) -> str:
+    """Covered span from the real bucket times, with every gap inside it counted.
+
+    ``len(points) × 10 s`` reports a restart or a stalled sampler as observed
+    time; the timestamps say otherwise (project audit, 05/12/2026).
+    """
+    if not points:
+        return "no history yet"
+    covered = points[-1].t - points[0].t + _history.RESOLUTION_S
+    gaps = sum(
+        1 for before, after in pairwise(points) if after.t - before.t > 1.5 * _history.RESOLUTION_S
+    )
+    label = f"{covered / 60:.0f}m"
+    if not gaps:
+        return label
+    return f"{label} · {gaps} gap{'s' if gaps != 1 else ''}"
 
 
 def _fmt_ms(seconds: float | None) -> str:
@@ -286,7 +305,7 @@ def collect() -> list[Signal]:
     sat_now = _trailing(saturation)
     p95_seen = [p.p95 for p in points[-_TRAILING:] if p.p95 is not None]
     p95_now = max(p95_seen) if p95_seen else None
-    span = f"{len(points) * _history.RESOLUTION_S / 60:.0f}m" if points else "no history yet"
+    span = _span_label(points)
 
     return [
         Signal(

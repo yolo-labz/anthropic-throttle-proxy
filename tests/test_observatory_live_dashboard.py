@@ -381,6 +381,23 @@ const cases = {
     await f.advance(10_000); assert.equal(f.calls.length, 3);
     f.stop();
   },
+  async operator_zone_labels_keep_the_canonical_epoch() {
+    const {formatOperatorTime, canonicalTime} = await import('./observatory_live.js');
+    assert.equal(formatOperatorTime(t0, 'UTC'), '28/11/2026, 19:35:00 UTC');
+    assert.equal(formatOperatorTime(t0, 'America/Recife'), '28/11/2026, 16:35:00 GMT-3');
+    assert.equal(formatOperatorTime(null), 'Unavailable');
+    assert.equal(canonicalTime(t0), new Date(t0 * 1000).toISOString());
+    const f = await setup(); await f.advance(0);
+    await f.reply(payload({gauges: [gauge()], subscriptions: [subscription()],
+      subscription_details: [details(subscription())],
+      freshness: {local: {status: 'measured', reason: null, age_s: '0',
+        as_of: t0, observed_at: t0}}}));
+    const observed = f.root.querySelector('[data-observatory-measurement-rows="gauges"]')
+      .children[0].querySelector('[data-observatory-live-field="observed_at"]');
+    assert.equal(observed.textContent, formatOperatorTime(t0));
+    assert.equal(observed.getAttribute('title'), new Date(t0 * 1000).toISOString());
+    f.stop();
+  },
   async frozen_url_cannot_resume_an_older_live_mount() {
     const f = await heldFragment(), {ac, exact} = f;
     f.win.location.href = 'https://fixture.invalid/ui/observatory?as_of=recorded';
@@ -406,6 +423,7 @@ console.log(process.env.DASHBOARD_CASE + ': passed');
         "selected_text_and_fragment_pause_whole_projection",
         "signed_metadata_and_reset_scope",
         "explicit_resume_uses_latest_without_new_poller",
+        "operator_zone_labels_keep_the_canonical_epoch",
         "frozen_url_cannot_resume_an_older_live_mount",
     ],
 )

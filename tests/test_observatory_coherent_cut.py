@@ -275,9 +275,17 @@ async def test_remote_auth_and_exact_frozen_selection_remain_intact(cut):
         "provider": ["fixture-zero"],
         "measure": ["output"],
     }
-    # Change only bytes; the meaning of the payload is unchanged.
+    # Change only bytes; the meaning of the payload is unchanged. The pin this
+    # process already read stays usable; a generation it never read does not.
     path.write_bytes(path.read_bytes() + b"\n")
-    for pin, status in ((freeze, 404), (freeze.replace(digest, "bad-pin"), 400)):
+    retained = await client.get(freeze, allow_redirects=False)
+    assert retained.status == 200 and retained.headers.get("Cache-Control") == "no-store"
+    retained_text = await retained.text()
+    assert digest in retained_text and "Frozen snapshot" in retained_text
+    for pin, status in (
+        (freeze.replace(digest, "0" * 64), 404),
+        (freeze.replace(digest, "bad-pin"), 400),
+    ):
         response = await client.get(pin, allow_redirects=False)
         assert response.status == status and response.headers.get("Cache-Control") == "no-store"
         text = await response.text()

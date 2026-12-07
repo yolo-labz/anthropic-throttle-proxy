@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 import ipaddress
 import logging
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -87,8 +88,26 @@ class _BearerView(TypedDict, total=False):
     fable_bucket: dict[str, Any] | None
 
 
+def _files(directory: Path, *, pattern: str = "*", recursive: bool = False) -> list[Path]:
+    """Sorted files of ``directory``; a missing directory contributes nothing."""
+    try:
+        found = directory.rglob(pattern) if recursive else directory.glob(pattern)
+        return sorted(p for p in found if p.is_file())
+    except OSError:
+        return []
+
+
+def _absorb(h: Any, path: Path) -> None:
+    """Add one file to the digest; one unreadable input must not drop the rest."""
+    with contextlib.suppress(OSError):
+        h.update(path.read_bytes())
+
+
 def _asset_version(
-    static: Path = _STATIC, templates: Path = _TEMPLATES, view: Path | None = None
+    static: Path = _STATIC,
+    templates: Path = _TEMPLATES,
+    view: Path | None = None,
+    package: Path | None = None,
 ) -> str:
     """Content hash of the rendered surface, used as a cache-busting URL suffix.
 
@@ -103,26 +122,61 @@ def _asset_version(
     Review major: the revision must move when ANY rendering input changes —
     hashing only ``ui/static/`` missed template and view-code-only changes,
     so a rebuild could ship new behaviour under the old revision label.
+    Naming a fixed list of render modules missed the same way: a geometry,
+    evidence or live-view module could change while the label stood still
+    (project audit, 05/12/2026), so the whole package is hashed.
     """
     h = hashlib.sha256()
-    with contextlib.suppress(OSError):
-        for path in sorted(p for p in static.iterdir() if p.is_file()):
-            h.update(path.read_bytes())
-        for path in sorted(p for p in templates.rglob("*") if p.is_file()):
-            h.update(path.read_bytes())
-        # This module's own code re-renders the page without touching either
-        # directory above — include it or the revision can miss the change.
-        h.update((view or Path(__file__)).read_bytes())
-        for module in ("signals.py", "presentation.py"):
-            h.update((_HERE / module).read_bytes())
-        for module in ("output_usage.py", "fleet_ui_config.py"):
-            h.update((_HERE.parent / module).read_bytes())
-    with contextlib.suppress(OSError):
-        h.update((_HERE / "observatory.py").read_bytes())
+    package = _HERE if package is None else package
+    for path in _files(static):
+        _absorb(h, path)
+    for path in _files(templates, recursive=True):
+        _absorb(h, path)
+    # This module's own code re-renders the page without touching either
+    # directory above — include it or the revision can miss the change.
+    _absorb(h, view or Path(__file__))
+    for path in _files(package, pattern="*.py"):
+        _absorb(h, path)
+    for module in ("output_usage.py", "fleet_ui_config.py"):
+        _absorb(h, package.parent / module)
     return h.hexdigest()[:12]
 
 
 _ASSET_V = _asset_version()
+
+# One browser module's relative import of another. The page versions the ENTRY
+# module's URL; a module's own relative specifiers do not inherit that query,
+# so a browser could keep a previous build's child module under the new entry
+# (project audit, 05/12/2026). Rewriting the specifier gives every module in
+# the graph its own cache entry per build.
+_MODULE_SPECIFIER = re.compile(
+    r"""(?P<head>\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)"""
+    r"""(?P<quote>['"])(?P<spec>\.{1,2}/[^'"]+\.js)(?P=quote)"""
+)
+_MODULE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.js")
+
+
+async def static_module(request: web.Request) -> web.Response:
+    """GET /ui/static/<name>.js — one module with its relative imports pinned."""
+    name = request.match_info.get("name", "")
+    if not _MODULE_NAME.fullmatch(name):
+        raise web.HTTPNotFound()
+    try:
+        body = (_STATIC / name).read_text(encoding="utf-8")
+    except OSError:
+        raise web.HTTPNotFound() from None
+    versioned = _MODULE_SPECIFIER.sub(
+        lambda m: f"{m['head']}{m['quote']}{m['spec']}?v={_ASSET_V}{m['quote']}", body
+    )
+    # Only the version this build serves may be cached forever; an unversioned
+    # fetch (a direct curl, an old page) must revalidate instead of pinning.
+    pinned = request.query.get("v") == _ASSET_V
+    return web.Response(
+        text=versioned,
+        content_type="text/javascript",
+        headers={"Cache-Control": "public, max-age=31536000, immutable" if pinned else "no-cache"},
+    )
+
 
 # Utilization at/above this fraction of a unified window counts as "pacing"
 # even before Anthropic flips the window to ``rejected``.
@@ -1687,6 +1741,8 @@ async def _history_sample_loop() -> None:
                 inflight=_counter("inflight"),
                 cap=_live_cap(),
             )
+            # Off the event loop: the ring is small and the write is atomic.
+            await asyncio.to_thread(_history.persist)
         # A sparkline must never take the proxy down, but the catch stays
         # narrow: these are the failures a shifting `state`/limiter shape can
         # actually produce, and anything else deserves to surface.
@@ -1695,6 +1751,9 @@ async def _history_sample_loop() -> None:
 
 
 async def _start_history_sampler(app: web.Application) -> None:
+    # Restore before the first bucket: the dashboard's promised hour must
+    # survive a restart (project audit, 05/12/2026).
+    await asyncio.to_thread(_history.restore)
     app["_history_sampler"] = asyncio.create_task(_history_sample_loop())
 
 
@@ -1852,6 +1911,8 @@ def attach_ui(app: web.Application) -> None:
     app.router.add_get("/ui/projects", _auth.guard(projects_partial))
     app.router.add_post("/ui/projects/weight", _auth.guard(project_weight_set))
     _auth.attach_login(app)
+    # Registered before the static prefix so module URLs take this handler.
+    app.router.add_get(r"/ui/static/{name:[A-Za-z0-9_][A-Za-z0-9_.-]*\.js}", static_module)
     app.router.add_static("/ui/static/", _STATIC, follow_symlinks=False)
     from .observatory import attach_observatory
 

@@ -11,6 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from anthropic_throttle_proxy.ui import auth, routes, usage
+from anthropic_throttle_proxy.ui import observatory as ob
 
 OBSERVATORY = "/ui/observatory"
 
@@ -142,7 +143,7 @@ async def test_invalid_and_expired_pins_never_render_a_shell_or_current_bytes(ss
         assert response.status == status and response.headers["Cache-Control"] == "no-store"
         assert response.content_type == "text/plain" and "<nav" not in html
         if status == 404:
-            assert html == "Pinned Observatory summary unavailable or expired."
+            assert html == ob._unavailable_reason()
 
 
 async def test_recorded_flow_uses_the_one_current_summary_and_not_a_frozen_pin(ssr, monkeypatch):

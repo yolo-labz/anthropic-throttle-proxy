@@ -135,6 +135,16 @@ def _isolate_parked_sibling_verdicts():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_retained_observatory_generations():
+    """Retained Observatory generations are process state; no test inherits pins."""
+    from anthropic_throttle_proxy.ui import observatory
+
+    observatory._retained.clear()
+    yield
+    observatory._retained.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_retry_after_state_file(monkeypatch, tmp_path):
     """Never let the suite read or write the operator's live state file.
 

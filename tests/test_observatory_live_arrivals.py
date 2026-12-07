@@ -9,6 +9,7 @@ from test_observatory_live_dashboard import HARNESS, MODULES
 from test_observatory_live_view import envelope, render, subscription
 
 ARRIVAL_CASES = r"""
+const {formatOperatorTime} = await import('./observatory_live.js');
 function arrivalTargets(f) {
   const table = f.doc.createElement('div');
   table.setAttribute('data-observatory-subscription-table', '');
@@ -81,12 +82,12 @@ const arrivalCases = {
     assert.deepEqual(['used', 'limit', 'remaining', 'used_percent',
       'status', 'observed_at', 'reset_at']
       .map(name => field(added, name)), ['14', '200', '186', '7', 'stale',
-        new Date(b.observed_at * 1000).toISOString(), 'Unavailable']);
+        formatOperatorTime(b.observed_at), 'Unavailable']);
     assert.match(added.textContent, /account: fixture-only.*window: monthly.*subscription-lanes/);
     assert.match(added.children[1].textContent, /14 requests/);
     assert.equal(freshField(fresh, 'status'), 'stale');
     assert.equal(freshField(fresh, 'age'), '1200');
-    assert.equal(freshField(fresh, 'observed'), new Date(b.observed_at * 1000).toISOString());
+    assert.equal(freshField(fresh, 'observed'), formatOperatorTime(b.observed_at));
     assert.match(fresh.textContent, /Cache TTL: 900 s/);
     assert.match(fresh.textContent, /Observation is older than its TTL/);
     assert.ok(chart(f.root, b.key), 'the new exact row accompanies the real new gauge card');

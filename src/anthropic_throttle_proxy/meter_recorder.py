@@ -38,6 +38,8 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from .state_paths import env_state_path
+
 log = logging.getLogger(__name__)
 
 # The headers publish two decimals, so any change below one step is rounding.
@@ -134,12 +136,7 @@ def normalize_row(row: Mapping[str, object]) -> dict:
 
 def default_path() -> Path | None:
     """``THROTTLE_METER_LOG`` wins; ``off`` or empty disables the recorder."""
-    raw = os.environ.get("THROTTLE_METER_LOG")
-    if raw is not None:
-        raw = raw.strip()
-        return None if raw in ("", "off", "0") else Path(os.path.expanduser(raw))
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "anthropic-throttle-proxy" / "quota-meter.jsonl"
+    return env_state_path("THROTTLE_METER_LOG", "quota-meter.jsonl")
 
 
 def default_interval() -> float:

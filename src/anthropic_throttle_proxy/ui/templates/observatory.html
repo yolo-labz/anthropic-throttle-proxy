@@ -49,7 +49,7 @@
   </form>
   <div class="ob-source-strip">
     {% if ob.frozen|default(false) %}
-    <span><strong>Frozen snapshot</strong> · Request time not recorded. No archive is kept. <a href="{{ ob.current_url }}">Return to current</a></span>
+    <span><strong>Frozen snapshot</strong> · Request time not recorded. This process keeps its last {{ ob.retained_generations }} published generations. <a href="{{ ob.current_url }}">Return to current</a></span>
     {% else %}
     <span class="ob-freshness ob-{{ ob.freshness }}"><span aria-hidden="true">●</span> {{ ob.freshness_label }} · {{ ob.source_age }}</span>
     {% if ob.freeze_url|default('') %}<a href="{{ ob.freeze_url }}">Freeze this summary</a>{% endif %}

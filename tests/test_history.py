@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from anthropic_throttle_proxy import history
@@ -93,6 +95,82 @@ def test_sparkline_zero_baseline_and_peak():
 def test_sparkline_survives_no_history():
     assert signals.sparkline([]).points == ""
     assert signals.sparkline([0.0, 0.0]).points == "0.0,20.0 96.0,20.0"
+
+
+def test_persist_and_restore_keep_the_promised_hour(tmp_path):
+    path = tmp_path / "state" / "history-ring.json"
+    for i in range(6):
+        for _ in range(3):
+            history.observe(200, 0.5)
+        history.record(queued=1, inflight=2, cap=8, now=1000.0 + i * 10)
+    assert history.persist(path) is True
+
+    history.reset()
+    assert history.restore(path, now=1050.0) == 6
+    restored = history.series()
+    assert [p.t for p in restored] == [1000.0 + i * 10 for i in range(6)]
+    assert restored[0].served == 3 and restored[0].p50 == pytest.approx(0.5)
+
+
+def test_restore_drops_points_outside_the_window(tmp_path):
+    path = tmp_path / "ring.json"
+    history.record(queued=0, inflight=0, cap=1, now=1000.0)
+    history.record(queued=0, inflight=0, cap=1, now=1010.0)
+    history.persist(path)
+
+    history.reset()
+    assert history.restore(path, now=1010.0 + history.WINDOW_S + 1) == 0
+    assert history.series() == []
+
+
+def test_restore_ignores_a_missing_file_and_malformed_rows(tmp_path):
+    path = tmp_path / "ring.json"
+    assert history.restore(path, now=1000.0) == 0
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "points": [
+                    ["x"],
+                    [1000.0, -1, 0, 0, 0, 1, None, None],
+                    "nope",
+                    [1000.0, 1, 0, 0, 0, 1, None, None, 5, 6, 7],
+                ],
+            }
+        )
+    )
+    assert history.restore(path, now=1000.0) == 1
+    assert history.series()[0].tok_out == 5
+
+
+def test_restore_never_merges_into_a_live_ring(tmp_path):
+    path = tmp_path / "ring.json"
+    history.record(queued=0, inflight=0, cap=1, now=1000.0)
+    history.persist(path)
+    history.record(queued=0, inflight=0, cap=1, now=1010.0)
+
+    assert history.restore(path, now=1020.0) == 0
+    assert [p.t for p in history.series()] == [1000.0, 1010.0]
+
+
+def test_state_path_env_wins_and_off_disables(monkeypatch, tmp_path):
+    monkeypatch.setenv(history.STATE_ENV, str(tmp_path / "ring.json"))
+    assert history.state_path() == tmp_path / "ring.json"
+    monkeypatch.setenv(history.STATE_ENV, "off")
+    assert history.state_path() is None
+    assert history.persist() is False
+    monkeypatch.delenv(history.STATE_ENV)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert history.state_path() == tmp_path / "anthropic-throttle-proxy" / "history-ring.json"
+
+
+def test_signal_span_reports_real_time_and_gaps():
+    for i in range(6):
+        history.record(queued=0, inflight=0, cap=1, now=1000.0 + i * 10)
+    for i in range(2):  # a restart leaves a hole the bucket count would hide
+        history.record(queued=0, inflight=0, cap=1, now=1600.0 + i * 10)
+    rate = next(signal for signal in signals.collect() if signal.key == "rate")
+    assert rate.detail.endswith("· 10m · 1 gap")
 
 
 def test_collect_reports_rate_errors_and_saturation():

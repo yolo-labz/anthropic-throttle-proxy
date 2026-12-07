@@ -18,10 +18,15 @@ stays importable from the hot path without a cycle.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import time
 from collections import deque
+from pathlib import Path
 from typing import NamedTuple
+
+from .state_paths import env_state_path
 
 __all__ = [
     "RESOLUTION_S",
@@ -32,6 +37,9 @@ __all__ = [
     "record",
     "series",
     "level_since",
+    "persist",
+    "restore",
+    "state_path",
 ]
 
 RESOLUTION_S = 10.0
@@ -165,6 +173,77 @@ def _quantile(ordered: list[float], q: float) -> float | None:
 def series() -> list[Point]:
     """Every closed bucket, oldest first."""
     return list(_ring)
+
+
+STATE_ENV = "THROTTLE_HISTORY_STATE"
+
+
+def state_path() -> Path | None:
+    """``THROTTLE_HISTORY_STATE`` wins; ``off`` or empty disables retention."""
+    return env_state_path(STATE_ENV, "history-ring.json")
+
+
+def persist(path: Path | None = None) -> bool:
+    """Write the closed ring atomically so the promised hour survives a restart.
+
+    Called from the UI's sampler loop, never from the request path. Retention
+    is best effort: a read-only or missing state directory leaves today's
+    process-local behaviour in place.
+    """
+    target = state_path() if path is None else path
+    if target is None:
+        return False
+    document = {"version": 1, "points": [list(point) for point in _ring]}
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(document), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        return False
+    return True
+
+
+def _restored_point(row: object, floor: float, now: float) -> Point | None:
+    """One retained row, or None when it is malformed or outside the window."""
+    if not isinstance(row, list) or not 8 <= len(row) <= len(Point._fields):
+        return None
+    stamp = row[0]
+    if type(stamp) not in (int, float) or not floor <= stamp <= now:
+        return None
+    if any(type(value) is not int or value < 0 for value in row[1:6]):
+        return None
+    quantiles = row[6:8]
+    if any(
+        value is not None and (type(value) not in (int, float) or value < 0) for value in quantiles
+    ):
+        return None
+    if any(type(value) is not int or value < 0 for value in row[8:]):
+        return None
+    return Point(*row)
+
+
+def restore(path: Path | None = None, now: float | None = None) -> int:
+    """Load retained buckets inside the promised window; returns how many joined.
+
+    Startup only: a process that already closed buckets owns its own ring, and
+    merging a file into it could invent an order the sampler never produced.
+    """
+    target = state_path() if path is None else path
+    if target is None or _ring:
+        return 0
+    try:
+        document = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    rows = document.get("points") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        return 0
+    now = time.time() if now is None else now
+    kept = [p for row in rows[-POINTS:] if (p := _restored_point(row, now - WINDOW_S, now))]
+    kept.sort(key=lambda point: point.t)
+    _ring.extend(kept)
+    return len(kept)
 
 
 def level_since(level: str, now: float | None = None, *, track: str = "fleet") -> float:
