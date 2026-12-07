@@ -27,3 +27,12 @@ dimensions:
     column: seat
   - name: thinking_level
     column: thinking_level
+  - name: generation
+    display_name: Warehouse generation
+    column: generation
+  - name: quality_verdict
+    display_name: Warehouse acceptance
+    column: quality_verdict
+  - name: observed_through_recife
+    display_name: Observed through (Recife)
+    column: observed_through_recife
