@@ -17,6 +17,7 @@ import aiohttp
 from aiohttp import web
 
 from . import account_pool, config, prospective_runtime, usage_ledger
+from . import minimax as _minimax
 from .capability import record_loaded_module
 from .config import log
 from .metrics import M_CHAT_BODY_FITTED, M_CHAT_BODY_UNFITTABLE
@@ -86,7 +87,7 @@ def set_success_headers_callback(request: web.Request, callback: Callable[[], No
 
 
 def notify_success_headers(request: web.Request, status: int) -> None:
-    if not 200 <= status < 300:
+    if not 200 <= status < 300 or not _minimax.confirmed_success(request):
         return
     callback = request.pop(_SUCCESS_HEADERS_CALLBACK_KEY, None)
     if callable(callback):
@@ -329,13 +330,28 @@ def note_upstream_auth(status: int, body: bytes | None = None) -> None:
 _LEDGER_TAIL_BYTES = 64 * 1024
 
 
-async def _stream_response(request: web.Request, upstream: aiohttp.ClientResponse) -> ForwardResult:
+def capture_response_chunk(
+    request: web.Request, captured: bytearray, chunk: bytes, cap_limit: int
+) -> None:
+    """Capture provider evidence and the bounded transport prefix once per chunk."""
+    _minimax.capture_chunk(request, chunk)
+    if len(captured) < cap_limit:
+        captured.extend(chunk[: cap_limit - len(captured)])
+
+
+async def _stream_response(
+    request: web.Request,
+    upstream: aiohttp.ClientResponse,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> ForwardResult:
     """Stream an open upstream response back to the client, capturing usage.
 
     Tees up to 1 MiB of the body into a buffer so the caller can scan the SSE
     ``usage`` block after the client finishes reading — the usage block lives
     in the final few KB of any claude response, even for long generations.
     """
+    provider_headers = request.headers if headers is None else headers
     drop_headers = config.HOP_HEADERS
     if not is_central_response(upstream):
         # on_prepare marks every relay, so an upstream marker/body is not
@@ -356,7 +372,9 @@ async def _stream_response(request: web.Request, upstream: aiohttp.ClientRespons
     # about to receive. The lane verdict needs the status; the human-readable
     # detail is attached on the paths that have already buffered the body.
     note_upstream_auth(upstream.status)
-    if upstream.status in config.THROTTLE_STATUSES:
+    if upstream.status in config.THROTTLE_STATUSES or (
+        _minimax.enabled() and upstream.content_type == "application/json"
+    ):
         body = await upstream.read()
         meta.update(
             _extract_zai_ratelimit_from_body(
@@ -364,16 +382,24 @@ async def _stream_response(request: web.Request, upstream: aiohttp.ClientRespons
                 quota_jitter_s=config.ZAI_QUOTA_RESET_JITTER_S,
             )
         )
+        status, provider_meta = await _minimax.observe_response(
+            request, provider_headers, upstream.status, upstream.headers, body
+        )
+        meta.update(provider_meta)
+        if _minimax.terminal(meta):
+            resp_headers["x-should-retry"] = "false"
+        notify_success_headers(request, status)
         captured = bytearray(body[: 1024 * 1024])
         return (
-            web.Response(status=upstream.status, headers=resp_headers, body=body),
-            (upstream.status),
+            web.Response(status=status, headers=resp_headers, body=body),
+            status,
             captured,
             None,
             meta,
         )
     notify_success_headers(request, upstream.status)
     response = web.StreamResponse(status=upstream.status, headers=resp_headers)
+    _minimax.start_capture(request, encoding=upstream.headers.get("Content-Encoding", ""))
     await response.prepare(request)
     captured = bytearray()
     cap_limit = 1024 * 1024
@@ -388,8 +414,7 @@ async def _stream_response(request: web.Request, upstream: aiohttp.ClientRespons
         async for chunk in upstream.content.iter_any():
             if not chunk:
                 break
-            if len(captured) < cap_limit:
-                captured.extend(chunk[: cap_limit - len(captured)])
+            capture_response_chunk(request, captured, chunk, cap_limit)
             if ledger_on:
                 total += len(chunk)
                 tail.extend(chunk[-_LEDGER_TAIL_BYTES:])
@@ -412,8 +437,17 @@ async def _stream_response(request: web.Request, upstream: aiohttp.ClientRespons
     if ledger_on:
         meta["usage_tail"] = tail.decode("utf-8", "replace")
         meta["usage_stream_bytes"] = str(total)
+    status, provider_meta = await _minimax.observe_response(
+        request,
+        provider_headers,
+        upstream.status,
+        upstream.headers,
+        _minimax.captured_body(request, captured),
+    )
+    meta.update(provider_meta)
+    notify_success_headers(request, status)
     await response.write_eof()
-    return response, upstream.status, captured, None, meta
+    return response, status, captured, None, meta
 
 
 def _rebind_headers(headers: Mapping[str, str], body_length: int) -> dict[str, str]:
@@ -528,6 +562,15 @@ async def _forward_once(
         # transport exceptions below are never translated into local policy.
         async with _prospective_reservation(request, body, headers=headers, url=url) as permit:
             with calibration_attempt(permit) as calibration:
+                refusal = _minimax.dispatch_refusal(request, headers)
+                if refusal is not None:
+                    return (
+                        refusal,
+                        refusal.status,
+                        bytearray(refusal.body),
+                        None,
+                        _minimax.local_meta(refusal),
+                    )
                 if permit is not None:
                     permit.handoff()
                 pool_ticket = None
@@ -568,7 +611,10 @@ async def _forward_once(
                                 ),
                                 _extract_ratelimit(upstream.headers),
                             )
-                        result = await _stream_response(request, upstream)
+                        if _minimax.enabled():
+                            result = await _stream_response(request, upstream, headers=headers)
+                        else:
+                            result = await _stream_response(request, upstream)
                         record_credit = getattr(permit, "record_credit_response", None)
                         if record_credit is not None:
                             await record_credit(upstream, result[2], result[3])
