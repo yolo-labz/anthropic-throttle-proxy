@@ -47,6 +47,10 @@ def _bearer_id(headers: Mapping[str, str]) -> str:
     those requests share a single bypass slot rather than minting one slot
     per random caller.
     """
+    from . import minimax
+
+    if minimax.enabled():
+        return minimax.bearer_id(headers)
     auth = headers.get("Authorization") or headers.get("authorization")
     if not auth:
         api_key = headers.get("x-api-key") or headers.get("X-Api-Key") or headers.get("X-API-Key")

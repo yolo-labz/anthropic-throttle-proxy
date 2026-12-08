@@ -68,6 +68,7 @@ from . import history as _history
 from . import lanes as _lanes
 from . import limiter as _limiter
 from . import metered_spend as _metered_spend
+from . import minimax as _minimax
 from . import model_retry as _model_retry
 from . import pacing as _pacing
 from . import points as _points
@@ -116,6 +117,7 @@ from .forwarding import (
     RetryableStatusError,
     StreamCommittedError,
     _forward_once,
+    capture_response_chunk,
     central_health_loop,
     direct_target,
     is_central_response,
@@ -3403,8 +3405,12 @@ async def _try_forward(
         attempt.captured = captured
     if meta is not None:
         attempt.meta = meta
+        if meta.get("minimax-local-refusal"):
+            attempt.local_meter_refused = True
+            attempt.aimd_owned = True
     if exc is None:
-        state["served"] += 1
+        if not attempt.local_meter_refused:
+            state["served"] += 1
         attempt.final_status = status
         attempt.response = response
         return response, None
@@ -3425,7 +3431,11 @@ def _maybe_fast_fail_throttle_direct(
     attempt: _Attempt,
 ) -> web.Response | None:
     """Return a fast-fail 429/401 for a throttle status on the direct-fallback path."""
-    if attempt.local_meter_refused or attempt.local_prospective_refused:
+    if (
+        attempt.local_meter_refused
+        or attempt.local_prospective_refused
+        or _minimax.terminal(attempt.meta)
+    ):
         return None
     if not (bid and not response.prepared and attempt.final_status in THROTTLE_STATUSES):
         return None
@@ -3798,6 +3808,8 @@ def _should_retry_pushback(
         and pushback_retries < _pushback_retry_budget(attempt)
         and not _is_queue_timeout_response(response)
         and not _is_entitlement_refusal_attempt(attempt, bid)
+        and not _minimax.terminal(attempt.meta)
+        and not (attempt.meta or {}).get("minimax-local-refusal")
     )
 
 
@@ -4001,7 +4013,7 @@ def _is_transient_throttle(
       we DO hold (give upstream time to drain), but must not AIMD-shrink.
     * Budget-rejected / long Retry-After / non-streaming → NOT held.
     """
-    if status not in THROTTLE_STATUSES:
+    if status not in THROTTLE_STATUSES or _minimax.terminal(meta):
         return False
     # An OAuth entitlement refusal never clears: committing a 200 SSE hold for it
     # would spend the client's whole wait budget and then still have to error,
@@ -4152,19 +4164,20 @@ async def _pipe_sse_upstream(
     captured = bytearray()
     cap_limit = 1024 * 1024
     tail = bytearray()
+    _minimax.start_capture(request)  # This transport already decodes upstream encoding.
     ledger_on = config.USAGE_LEDGER_MODE != "off"
     stream_error = True
     try:
         async for chunk in upstream.content.iter_any():
             if not chunk:
                 break
-            if len(captured) < cap_limit:
-                captured.extend(chunk[: cap_limit - len(captured)])
+            capture_response_chunk(request, captured, chunk, cap_limit)
             if ledger_on:
                 tail.extend(chunk[-65536:])
                 del tail[: max(0, len(tail) - 65536)]
             await sse_resp.write(chunk)
-        await sse_resp.write_eof()
+        if not _minimax.enabled():
+            await sse_resp.write_eof()
         stream_error = False
     finally:
         if ledger_on:
@@ -4244,6 +4257,14 @@ async def _forward_once_into_sse(
         context = runtime.reserve(selected, body) if owned is None else owned
         async with context as permit:
             with calibration_attempt(permit) as calibration:
+                refusal = _minimax.dispatch_refusal(request, headers)
+                if refusal is not None:
+                    return (
+                        refusal.status,
+                        _minimax.local_meta(refusal),
+                        bytearray(refusal.body),
+                        None,
+                    )
                 permit.handoff()
                 try:
                     usage_ledger.note_physical_attempt(request)
@@ -4253,10 +4274,29 @@ async def _forward_once_into_sse(
                         usage_ledger.note_response(request, upstream)
                         meta = _extract_ratelimit(upstream.headers)
                         # Throttle / error status: capture, without inventing completion.
-                        if upstream.status in config.THROTTLE_STATUSES or upstream.status >= 400:
+                        minimax_json = (
+                            _minimax.enabled() and upstream.content_type == "application/json"
+                        )
+                        if (
+                            upstream.status in config.THROTTLE_STATUSES
+                            or upstream.status >= 400
+                            or minimax_json
+                        ):
                             status, meta, captured = await _capture_throttle_upstream(
                                 upstream, meta
                             )
+                            status, provider_meta = await _minimax.observe_response(
+                                request, headers, status, upstream.headers, captured
+                            )
+                            meta.update(provider_meta)
+                            if minimax_json and 200 <= status < 300:
+                                # Preserve a legitimate non-stream JSON body, but never
+                                # pipe a JSON error into an already-open SSE stream.
+                                if cancel_keepalive is not None:
+                                    await cancel_keepalive()
+                                notify_success_headers(request, status)
+                                await sse_resp.write(await upstream.read())
+                                await sse_resp.write_eof()
                             calibration.response(captured, status, upstream.headers, request.path)
                             return status, meta, captured, None
                         # The pipe still cancels keepalive BEFORE the first body byte.
@@ -4266,10 +4306,23 @@ async def _forward_once_into_sse(
                         record_credit = getattr(permit, "record_credit_response", None)
                         if record_credit is not None:
                             await record_credit(upstream, captured, None)
+                        status, provider_meta = await _minimax.observe_response(
+                            request,
+                            headers,
+                            upstream.status,
+                            upstream.headers,
+                            _minimax.captured_body(request, captured),
+                        )
+                        meta.update(provider_meta)
+                        if status != upstream.status:
+                            meta["minimax-stream-ended"] = "true"
+                        notify_success_headers(request, status)
+                        if _minimax.enabled():
+                            await sse_resp.write_eof()
                         calibration.response(
                             captured, upstream.status, upstream.headers, request.path
                         )
-                        return upstream.status, meta, captured, None
+                        return status, meta, captured, None
                 except (TimeoutError, aiohttp.ClientError) as exc:
                     calibration.transport_error()
                     if isinstance(exc, aiohttp.ClientConnectionResetError):
@@ -4662,6 +4715,14 @@ async def _keepalive_reclassified_terminal(
     """
     await cancel_keepalive()
     M_KEEPALIVE_HOLDS.labels(outcome="errored").inc()
+    if (attempt.meta or {}).get("minimax-error-code"):
+        code = attempt.meta["minimax-error-code"]
+        await _emit_sse_error_terminal(
+            sse_resp, f"MiniMax Token Plan refusal ({code})", "rate_limit_error"
+        )
+        attempt.final_status = status
+        attempt.response = sse_resp
+        return sse_resp
     if _entitlement_scoped(attempt, bid, attempt.captured):
         log(f"keepalive-hold-entitlement-refusal bid={bid} path=/{path}")
         await _emit_sse_error_terminal(
@@ -4729,6 +4790,12 @@ async def _keepalive_attempt_verdict(
     if captured is not None:
         attempt.captured = captured
 
+    if meta and meta.get("minimax-stream-ended"):
+        await cancel_keepalive()
+        M_KEEPALIVE_HOLDS.labels(outcome="errored").inc()
+        attempt.final_status = status
+        attempt.response = sse_resp
+        return sse_resp  # The upstream terminal error and EOF are already on the wire.
     if 200 <= status < 300:
         # _forward_once_into_sse already piped the body and called
         # write_eof. The hold succeeded.
@@ -5345,6 +5412,10 @@ def _pushback_pause(meta: Mapping[str, str] | None, bid: str = "") -> tuple[floa
     MAX_HOLD=60, so every budget 429 on a still-serving allowed_warning bearer
     (b144f62f, 7d=0.85) emitted ~30s of pre-dispatch turn-killers per event.
     """
+    if _minimax.terminal(meta):
+        return 0.0, False
+    if meta and "minimax-retry-after" in meta:
+        return float(meta["minimax-retry-after"]), meta.get("minimax-synthetic-pause") == "true"
     retry_after = _parse_retry_after(meta)
     if retry_after > 0:
         return _clamp_rejected_7d_pause(retry_after, meta, bid), False
@@ -5504,6 +5575,8 @@ async def _aimd_feedback(bid: str, limiter: FairBearerLimiter, attempt: _Attempt
     are evidence about this bearer's ceiling.
     """
     final_status = attempt.final_status
+    if _minimax.terminal(attempt.meta) or (attempt.meta or {}).get("minimax-local-refusal"):
+        return  # Provider quota/admission is not evidence about concurrency width.
     if final_status in AIMD_STATUSES and _model_retry.fable_window(
         attempt.meta, str(attempt.context.get("model", ""))
     ):
@@ -6196,7 +6269,9 @@ def _finish_retry_probe(probe_lease: dict[str, str], *, success: bool) -> None:
     """Release this request's half-open retry-probe lease, at most once."""
     lease_bid = probe_lease["bid"]
     if lease_bid:
-        _limiter.finish_retry_probe(lease_bid, success=success)
+        _limiter.finish_retry_probe(
+            lease_bid, success=success and _minimax.can_finish_probe(lease_bid)
+        )
         probe_lease["bid"] = ""
 
 
@@ -6976,6 +7051,11 @@ async def _pre_dispatch_gate(
     """
     queue_mode, hard_max = _effective_admission(bid)
     limiter = await _get_bearer_limiter(bid, queue_mode, hard_max)
+    if _retry_after_blocks_path(path):
+        refusal = await _minimax.prepare(bid, limiter)
+        if refusal is not None:
+            finish_probe(success=False)
+            return limiter, bid, headers, refusal, "answer"
     refusal = _free_budget_gate(path, model, headers)
     if refusal is not None:
         refusal_headers, refusal_response, refusal_action = refusal
@@ -7086,6 +7166,12 @@ async def _post_slot_recheck(
     model_label = str(attempt.context.get("model", ""))
     if _request_disconnected(request):
         return bid, headers, _record_closed_before_dispatch(path, "post-queue", attempt), False
+    refusal = _minimax.queued_refusal(bid)
+    if refusal is not None:
+        attempt.final_status = refusal.status
+        attempt.aimd_owned = True
+        attempt.local_meter_refused = True
+        return bid, headers, refusal, False
     # held.priority is the EFFECTIVE lane (reserve 0 or a mid-wait
     # retune can demote) — log that, not the requested one.
     _log_request_start(request, path, bid, cid, via, model_label, req_max_tokens, held.priority)
@@ -7678,6 +7764,9 @@ async def _serve(request: web.Request) -> web.StreamResponse:
         # answer locally: pacing it makes the observability surface the outage,
         # and forwarding it would send an internal path upstream.
         return _unmatched_inspection_response(path)
+    auth_refusal = _minimax.auth_refusal(request.headers)
+    if auth_refusal is not None:
+        return auth_refusal
     headers = _forward_headers(request)
     bid = _bearer_id(request.headers)
     cid = _client_id(request)
@@ -7738,6 +7827,8 @@ async def _serve(request: web.Request) -> web.StreamResponse:
     bid, route_base_headers, probe_lease = _claim_route(
         request, path, headers, bid, model, req_max_tokens, via
     )
+
+    _minimax.bind_probe_lease(request, probe_lease)
 
     def finish_probe(*, success: bool) -> None:
         _finish_retry_probe(probe_lease, success=success)
@@ -8992,6 +9083,8 @@ async def health(_request: web.Request) -> web.Response:
         # shows fleet parallelism + fair-RR queue depths in one glance.
         "bearers": bearers_view,
     }
+    if _minimax.enabled():
+        body["minimax_plan"] = _minimax.health()
     # Publish the Fable authority only on the dedicated provider-billed lane.
     if config.FABLE_PROVIDER_BILLING and getattr(_request, "app", None) is not None:
         body["fable_provider_billing_until"] = get_runtime(_request).provider_billing_until
@@ -9396,6 +9489,7 @@ def main() -> None:
     # Restore credential quarantines BEFORE the listener accepts anything, so a
     # restart cannot re-derive a known-dead account at the cost of client turns.
     load_credential_state()
+    loop.run_until_complete(_minimax.refresh())
     # Same restore-before-serve rule for the weekly burn history.
     _seed_week_samples()
     if config.CENTRAL_URL:
