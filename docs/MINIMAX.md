@@ -93,9 +93,9 @@ remains authoritative through its actual weekly reset.
 | --- | --- |
 | 1039 or 2062 in a MiniMax error envelope | Shared bounded cooldown, existing finite retry budget, then one real-message revalidation lease. |
 | 2056 or 2067 | Terminal allowance closure, no gateway retry and no AIMD shrink. Relay the code and mark `x-should-retry: false`. |
-| Matching authoritative weekly reset | Remain closed until that exact timestamp, then allow one existing real message to test reopening. |
+| Matching weekly reset | Remain closed only until the earlier of that timestamp and the 60-second bounded revalidation; then allow one existing real message to test reopening. |
 | Newer fresh positive weekly observation | Rearm one existing real message; do not release all queued clients. |
-| Unknown reset | Stay closed until authoritative evidence arrives. |
+| Unknown reset | Revalidate with one existing real message every 60 seconds. A credit top-up invalidates the wall without any observation. |
 | Corrupt/unreadable persisted state | Refuse locally and report the state error. |
 
 The terminal state is independent of Anthropic's 900-second restoration cap and
@@ -103,6 +103,14 @@ rejected-week clamp. State uses atomic replacement, mode600 temporary files,
 file fsync and directory fsync. Persistence runs off the event loop. Health only
 reads memory. Existing fair queue and half-open leases own scheduling; no second
 scheduler is introduced.
+
+A quota wall is never a multi-day lock. Every terminal entry carries a
+`reprobe_at` of `blocked_at + 60 s`; a stored `reset_at` can only make the
+revalidation earlier, never later. The probe runs only when a client request
+arrives (no background provider traffic), is single-flight across the fleet, and
+a confirmed 2xx clears the entry. Credits added to a plan therefore recover the
+lane within one probe instead of waiting for a stale weekly reset. Entries
+persisted before this contract fall back to `blocked_at + 60 s`.
 
 The last transport check runs after pacing for ordinary requests, direct
 fallbacks, retries and held SSE. A terminal response received while another

@@ -344,7 +344,7 @@ async def test_retry_after_is_authoritative_and_restored_without_generic_cap(mon
     assert lim.retry_after_remaining() > 3590
 
 
-async def test_authoritative_weekly_reset_survives_restart_without_900_second_clamp(tmp_path):
+async def test_weekly_reset_is_a_bound_not_a_multi_day_lock(tmp_path):
     now = time.time()
     obs_path = tmp_path / "observation.json"
     obs_path.write_text(json.dumps(observation(now)))
@@ -354,12 +354,47 @@ async def test_authoritative_weekly_reset_survives_restart_without_900_second_cl
     restored = minimax.PlanState(state.path, obs_path)
     assert restored.entries[_FP]["reset_at"] == reset
     assert reset - now == 172800
-    assert restored.refusal(_FP, reset - 1).status == 429
-    assert restored.refusal(_FP, reset + 1) is None
+    # The 2-day weekly epoch never makes the hold longer than the bounded probe.
+    blocked_at = restored.entries[_FP]["blocked_at"]
+    assert restored.refusal(_FP, blocked_at + 30).status == 429
+    assert restored.refusal(_FP, blocked_at + minimax._TERMINAL_REPROBE_S + 1) is None
     assert restored.entries[_FP]["phase"] == "probe"
     assert limiter.retry_probe_required(_BID)
     assert limiter.try_begin_retry_probe(_BID)
     assert not limiter.try_begin_retry_probe(_BID)
+
+
+async def test_credit_top_up_reopens_through_one_bounded_probe(fake_gateway, tmp_path):
+    """Adding credits cannot clear an observation: the probe is the release path."""
+    calls = []
+
+    async def upstream(request):
+        calls.append(1)
+        return error("2056") if len(calls) == 1 else success()
+
+    async with fake_gateway(upstream) as client:
+        first = await post(client)
+        second = await post(client)
+        assert first[0] == second[0] == 429
+        assert second[2]["x-should-retry"] == "false"
+        assert len(calls) == 1
+        state = minimax.initialize()
+        entry = state.entries[_FP]
+        assert entry["phase"] == "closed"
+        aged = minimax._TERMINAL_REPROBE_S + 1
+        state.entries[_FP] = {
+            **entry,
+            "blocked_at": entry["blocked_at"] - aged,
+            "reprobe_at": entry["reprobe_at"] - aged,
+        }
+        state._dirty = True
+        await state.persist()
+        minimax._store = None
+        third = await post(client)
+    assert third[0] == 200
+    assert b"fixture result" in third[1]
+    assert len(calls) == 2
+    assert _FP not in minimax.PlanState(tmp_path / "plan-state.json").entries
 
 
 async def test_positive_meter_only_rearms_and_old_inflight_success_cannot_clear(tmp_path):

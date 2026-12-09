@@ -36,6 +36,11 @@ _MAX_FILE_BYTES = 1024 * 1024
 _MAX_ENTRIES = 1024
 _POSITIVE_FRESH_S = 300.0
 _FUTURE_SKEW_S = 5.0
+# A quota wall is evidence, not a lock. Whatever reset epoch the meter or the
+# provider supplies, one real request may revalidate the credential this often.
+# A credit top-up invalidates a stale reset without any observation, and a
+# 2056 probe costs no tokens, so the bound is deliberately short.
+_TERMINAL_REPROBE_S = 60.0
 _PROBE_LEASE = web.RequestKey("minimax.probe_lease", dict)
 _ATTEMPT_STARTED = web.RequestKey("minimax.attempt_started", float)
 _ATTEMPT_GENERATION = web.RequestKey("minimax.attempt_generation", str)
@@ -98,6 +103,23 @@ def auth_refusal(headers: Mapping[str, str]) -> web.Response | None:
         status=status,
         headers={"x-should-retry": "false"},
     )
+
+
+def _closed_boundary(entry: Mapping[str, object]) -> float:
+    """Earliest moment a closed credential may spend one real revalidation probe.
+
+    ``reset_at`` is an estimate (a stale weekly meter, or a window a credit
+    top-up invalidates), so it can only narrow the bounded probe cadence, never
+    extend it. Entries persisted before this contract have no ``reprobe_at`` and
+    fall back to ``blocked_at + _TERMINAL_REPROBE_S``.
+    """
+    blocked = float(entry["blocked_at"])
+    candidates = [blocked + _TERMINAL_REPROBE_S]
+    for key in ("reprobe_at", "reset_at"):
+        value = _finite(entry.get(key))
+        if value is not None:
+            candidates.append(value)
+    return min(candidates)
 
 
 def _finite(value: object) -> float | None:
@@ -288,6 +310,9 @@ class PlanState:
         until = entry.get("until")
         if until is not None and _finite(until) is None:
             return False
+        reprobe = entry.get("reprobe_at")
+        if reprobe is not None and (_finite(reprobe) is None or reprobe <= entry["blocked_at"]):
+            return False
         scope = "m4-weekly" if entry["code"] in _TERMINAL else "m4-rate"
         return entry.get("scope") == scope
 
@@ -408,8 +433,13 @@ class PlanState:
         entry = self.entries.get(fingerprint)
         if entry is None:
             return None
-        boundary = entry.get("reset_at") if entry["phase"] == "closed" else entry.get("until")
-        if entry["phase"] in {"closed", "cooldown"} and boundary is not None and now >= boundary:
+        if entry["phase"] == "closed":
+            boundary = _closed_boundary(entry)
+        elif entry["phase"] == "cooldown":
+            boundary = entry.get("until")
+        else:
+            boundary = None
+        if boundary is not None and now >= boundary:
             entry = {**entry, "phase": "probe", "generation": secrets.token_hex(16)}
             self.entries[fingerprint] = entry
             self._registered.discard(fingerprint)
@@ -451,6 +481,7 @@ class PlanState:
                     "blocked_at": now,
                     "generation": secrets.token_hex(16),
                     "reset_at": reset,
+                    "reprobe_at": now + _TERMINAL_REPROBE_S,
                     "until": (previous or {}).get("until"),
                     "rate_code": (previous or {}).get("rate_code"),
                 }
@@ -529,8 +560,7 @@ class PlanState:
         if entry["phase"] == "cooldown":
             remaining = max(0.0, (entry.get("until") or now) - now)
             return _refusal(entry["code"], remaining, terminal=False)
-        reset = entry.get("reset_at")
-        return _refusal(entry["code"], max(0.0, reset - now) if reset else None, terminal=True)
+        return _refusal(entry["code"], max(0.0, _closed_boundary(entry) - now), terminal=True)
 
     def snapshot(self) -> dict:
         return {
@@ -544,8 +574,7 @@ class PlanState:
 
 def _refusal(code: str, delay: float | None, *, terminal: bool) -> web.Response:
     message = (
-        "MiniMax Token Plan allowance is closed; "
-        "awaiting an authoritative reset or capacity observation"
+        "MiniMax Token Plan allowance is closed; the next bounded real probe revalidates it"
         if terminal
         else "MiniMax shared rate cooldown; retry after the indicated window"
     )
