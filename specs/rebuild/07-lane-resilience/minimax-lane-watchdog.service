@@ -1,0 +1,28 @@
+[Unit]
+Description=Watchdog: restart the MiniMax lane proxy when it stops answering
+Documentation=file:///home/notroot/.local/state/throttler-rebuild/out/07-lane-resilience/watchdog.sh
+# Ordering only. A watchdog must still run when the thing it watches is dead,
+# so this is After= without Requires=.
+After=minimax-throttle-proxy.service
+After=default.target
+
+[Service]
+Type=oneshot
+Environment=WATCHDOG_STRIKES=2
+Environment=WATCHDOG_COOLDOWN_S=120
+Environment=WATCHDOG_PROBE_TIMEOUT_S=3
+Environment=WATCHDOG_STATE_DIR=%h/.local/state/lane-watchdog
+ExecStart=%h/.local/bin/lane-watchdog minimax-throttle-proxy http://127.0.0.1:8794/__throttle/health mini
+# Exit 1 means "restarted and it still does not answer" — keep it a failure so the
+# journal shows it, but do not let systemd retry: the timer is the retry policy.
+SuccessExitStatus=0
+TimeoutStartSec=60
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+# ProtectHome=read-only keeps the watchdog out of everything except its own state
+# dir. ProtectSystem=strict is deliberately NOT used: it mounts the whole hierarchy
+# read-only, and `systemctl --user` must write to the user manager socket under
+# $XDG_RUNTIME_DIR (/run/user/<uid>) to act on the unit at all.
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/lane-watchdog

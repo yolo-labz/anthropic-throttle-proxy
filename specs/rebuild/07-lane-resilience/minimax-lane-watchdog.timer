@@ -1,0 +1,16 @@
+[Unit]
+Description=Probe the MiniMax lane (:8794) every 30 s and heal a dead unit
+
+[Timer]
+# A reboot is the incident this exists for: probe once the lane has had time to start.
+OnBootSec=45s
+# 30 s of rest *after* the previous run finished. OnUnitActiveSec would measure from
+# the start of a run that may itself spend 10 s settling, so the effective period
+# would drift; inactive-time keeps a real 30 s gap and never overlaps a run.
+OnUnitInactiveSec=30s
+AccuracySec=1s
+RandomizedDelaySec=0
+Unit=minimax-lane-watchdog.service
+
+[Install]
+WantedBy=timers.target
