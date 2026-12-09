@@ -21,12 +21,13 @@ crash, rate wall or bad deploy must not touch another provider.
 | `harness/test_coupling_evidence.py` | Runnable evidence for that coupling against today's gateway. |
 | `03-migration-plan.md` | Strangler order, per-step acceptance and one-command rollback, plus the deploy-safety checks the incident proved necessary. |
 | `elixir_scaffold/` | A minimal BEAM skeleton with one supervision subtree per provider and a test that a 429 lane does not delay a healthy lane. |
-| `05-acceptance.md` | The blast-radius suite the rebuild must pass. |
+| `05-acceptance.md` | The blast-radius suite the rebuild must pass (revision 2: the oracle was redesigned after revision 1 was measured to be fakeable; revision 1 is kept in `_superseded/`). |
 | `harness/test_blast_radius.py` | That suite, runnable against the current gateway (expected to fail) and against the rebuild. **Lands with the review fixes**: it currently declares the port the rebuilt gateway must implement, and the adversarial review is still deciding what that port must expose. |
 
 | `06-thrviz-open-rows.md` | The 28 open THRVIZ rows mapped to production reality, each with its blocker and a verdict. |
 | `07-lane-resilience/` | Watchdog script and units, the client-side fallback for a refused localhost lane, socket-activation analysis and a lane-outage visibility test plan. |
-| `08-review.md` | Adversarial review of 01-03: 17 defects, including two false build-identity claims and one live failed unit the sweep missed. |
+| `08-review.md` | Adversarial review of 01-03: 17 defects, including two false build-identity claims and one live failed unit the sweep missed. **01-03 in this directory are the corrected versions.** |
+| `12-dead-lane-plan.md` | Every pane on a dead lane, the recommended lane with its reason, the exact command to move it, and a MiniMax saturation estimate. |
 | `09-review-scaffold.md` | Adversarial review of the scaffold and the blast-radius suite, with measured runs (11 scaffold tests pass; the suite gives 4 failed / 2 passed against today). |
 
 ## Verification
@@ -38,11 +39,15 @@ collected anything; a local full run on the same tree is green.
 
 ## Status
 
-Slices 01-09 are drafted, and both adversarial reviews are in this directory
-with their defect tables. Their findings are the next work: correct the false
-build-identity claims in 03, re-scope the coupling rows that are per-lane rather
-than cross-provider, tighten the blast-radius suite so a lying adapter cannot
-pass it, and reconcile whether the target is process isolation or a language
-change.
+Slices 01-12 are in this directory. 01-03 are the versions corrected against
+`08-review.md`; 05 is revision 2, redesigned after `09-review-scaffold.md`
+measured revision 1 to be fakeable by a lying adapter (revision 1 is preserved
+in `_superseded/`). The blast-radius harness itself lands with the rebuild: it
+declares the port the rebuilt gateway must implement, and a file that ships
+unimplemented methods is not reviewable work.
+
+Still open from the reviews: reconcile whether the target is process isolation or
+a language change, and whether the suite's residual trust boundary (an adapter
+written against these fixtures could still lie) is acceptable.
 
 Nothing in this directory changes runtime behaviour. The gateway is untouched.

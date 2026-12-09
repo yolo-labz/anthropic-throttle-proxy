@@ -2,7 +2,7 @@
 
 Base: c96677474d81ae4ac26f323e1cf66ced1ceeb9c7 (08/12/2026 03:29 UTC, "fix: share MiniMax plan admission across fleet clients (#159)").
 Method: read-only git show <base>:<path>; every claim cites file:line at that revision. No gateway run, no network call.
-Drift warning: the shared checkout HEAD is now e4c3ffd0, which **deletes** src/anthropic_throttle_proxy/minimax.py, docs/MINIMAX.md and tests/test_minimax.py (git diff --stat base..HEAD: 6 files, -1843 lines). This inventory describes the base the brief names; a rebuild targeting HEAD loses the MiniMax lane entirely.
+> **Revised 09/12/2026 01:45 BRT (slice 10, defect 6).** The drift warning that stood here was wrong and is retracted. `e4c3ffd0` is `c966774`'s **parent**, not a later HEAD that deleted MiniMax: `git merge-base --is-ancestor e4c3ffd c966774` → true; no commit in any ref deletes `src/anthropic_throttle_proxy/minimax.py` (`git log --diff-filter=D --all -- src/anthropic_throttle_proxy/minimax.py` → 0 commits); and `c966774` **adds** the lane (`git show --stat c966774` → `minimax.py | 762 +++++`, `docs/MINIMAX.md | 142 +++++`, `tests/test_minimax.py | 777 +++++`; 6 files, +1843/−18). The checkout was simply one commit behind when the first draft was written. A rebuild from `c966774` keeps the MiniMax lane; nothing has to be re-added, and nothing was lost.
 
 ## 0. Two levels of "provider", and the naming trap
 
@@ -63,7 +63,7 @@ Synthetic probes on an OAuth token must carry the exact CLAUDE_CODE_SYSTEM_PROMP
 | request shaping | on that endpoint only: Anthropic content blocks rewritten to chat text plus tool_calls, then body fitting drops turns | routing.py:947, routing.py:1168, forwarding.py:518-542 |
 | rate-limit signals | no Retry-After header; the reset lives in the JSON body (reset_time / reset_at / resume_at, or "reset at ..." text) plus a code field | ratelimit.py:215-263 |
 | action per signal | body becomes a synthesized retry-after (plus 15 s jitter), zai-error-code and zai-quota-gate; only 429/5xx bodies are read, so a 200 never costs a stream | ratelimit.py:253-263, config.py:483-485, forwarding.py:375-384 |
-| error taxonomy | quota = 1308/1316/1317 (_is_zai_quota_gate); concurrency = 1302 (_is_zai_concurrency_refusal) giving a short cooldown and bounded retries, with no AIMD collapse; 402 = exhausted plan, lane closed as billing-dead | ratelimit.py:125-133, ratelimit.py:266-270, proxy.py:5423-5428, config.py:291-300, forwarding.py:262-296 |
+| error taxonomy | quota = 1308/1316/1317 (_is_zai_quota_gate); concurrency = 1302 (_is_zai_concurrency_refusal) giving a short cooldown and bounded retries, with no AIMD collapse; 402 = exhausted plan, lane closed as billing-dead | ratelimit.py:125-133, ratelimit.py:266-270, forwarding.py:262-296 (`_lane_credential_dead`); the first draft also cited config.py:291-300, which is `RATE_PUSHBACK_RETRIES`/`ZAI_CONCURRENCY_RETRIES` and not the 402 path — removed 09/12 |
 | quota model | Coding Plan credits with 5h and 7d windows; meter rows carry allowance, current and remaining | lanes.py:128-150, lanes.py:366 |
 | pricing | none — unknown cost, never guessed | pricing.py:97-109 |
 | global state today | everything anthropic has, plus the Z.AI shaping predicate and the 1302 retry budget, which are process-wide config rather than lane-scoped | routing.py:849-854, config.py:297-300 |
@@ -191,5 +191,12 @@ This is the only provider whose quota evidence is deliberately cross-process, an
 3. **No pricing outside Anthropic** (price_catalog.py:156-176: three cards, provider anthropic, unit 1,000,000 tokens). Per-provider cost is structurally unknown today, and credit visibility is limited to the two providers the credits schema admits (api_credits.py:57-58).
 4. **No per-provider concurrency** independent of the process: MAX_CONCURRENT is a module constant (config.py:27).
 5. **glm depends on the client sending a valid Z.AI key** (routing.py:277-284). Any plan-admission fix that assumes a proxy-owned credential does not apply to this lane.
-6. **MiniMax exists only at the base commit.** HEAD deleted it; a rebuild starting from HEAD must re-add it or explicitly drop that lane.
+6. **MiniMax exists only at the base commit — and that commit is the tip.** `c966774` is `main`; `e4c3ffd` is its parent. Any future cut that moves off `main` must either keep the 762-line `minimax.py` or drop the lane deliberately; the previous text said HEAD had deleted it, which was never true.
 
+---
+
+## 12. Revision note (slice 10, 09/12/2026)
+
+Two defects were reported against this inventory and both were real: the drift warning above (defect 6 — in fact backward, the tree was behind, not ahead) and one stray range in the §3 error-taxonomy cell. Both are corrected in place; no other claim changed and no citation moved.
+
+The review's verdicts on this file were otherwise accurate, so there is nothing to add to 03 §6 for these two rows.

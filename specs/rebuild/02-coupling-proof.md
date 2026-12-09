@@ -1,4 +1,4 @@
-# Slice 02 — cross-provider coupling, proven (08/12/2026)
+# Slice 02 — lane coupling, and the three rows that are cross-provider (08/12/2026; scoped 09/12/2026)
 
 Analysis against `/home/notroot/Documents/Code/yolo-labz/anthropic-throttle-proxy`,
 read-only, checkout HEAD `e4c3ffd` (#158). Every claim below cites `file:line` from
@@ -6,11 +6,14 @@ that tree. Test file: `out/test_coupling_evidence.py` (run command and
 counterfactual in §3).
 
 **Line-number caveat.** The declared base `c966774` (#159) is the child of #158: it
-adds `src/anthropic_throttle_proxy/minimax.py` and shifts `proxy.py` by +67…+93
-lines; no other file cited here differs between the two. Citations below are from
-the #158 checkout; on #159 read the symbol, not the number. Symbol anchors on #159:
+adds `src/anthropic_throttle_proxy/minimax.py` (762 lines) and shifts `proxy.py` by
+**+2…+93** lines — minimum at `_Counters` (752 → 754), maximum at `metrics`
+(9313 → 9406); `_aggregate_drain` (8447 → 8538) and `health` (8880 → 8971) are +91.
+No other file cited here differs between the two. Citations below are from the #158
+tree; on #159 read the symbol, not the number. Symbol anchors on #159:
 `_Counters` 754, `_aggregate_drain` 8538, `_admission_bearers` 8727,
 `_admission_gate_closed` 8783, `quiesce` 8832, `health` 8971, `metrics` 9406.
+(The first draft said "+67…+93"; +67 was never measured — the floor is +2.)
 
 Scope note, stated before the rows: on the desktop each lane runs its own
 `throttler-gateway` process (unit per lane, own port, own `XDG_STATE_HOME` —
@@ -25,12 +28,31 @@ classes, and each row says which:
   which routes **all** providers from one process (`ingress.py:291`, `1709-1722`).
 - **U — unit-level.** Reaches across provider processes on one host: one Nix pin,
   one rebuild, one activation, one shared runtime file.
+- **X — cross-provider today.** Exactly three, measured 09/12/2026 01:45 BRT: the
+  shared pin/deploy unit (§1.10), the ingress router (§1.11), and the cross-process
+  lane report read (§1.5, file half). **No other row is cross-provider today.**
+  Each lane is its own unit, port and `XDG_STATE_HOME` (`systemctl --user show -p
+  Environment`: :8765 → `api.anthropic.com`, :8766 → `api.z.ai`, :8773 →
+  xiaomimimo, :8770 and :8774 → opencode, :8794 → minimax via a wrapper launcher),
+  and the only process that serves more than one provider is the ingress, which
+  touches none of the shared objects below (`grep -cE
+  "usage_ledger|FairBearerLimiter|bearer_limiters" src/anthropic_throttle_proxy/ingress.py`
+  → `0`).
 
 The rebuild target (one structure per provider) has to close class P inside a
-process and class U at the deploy boundary; class P on the ingress is the largest
-single piece of work.
+process and class U at the deploy boundary; class X is closed at the ingest split,
+not by the per-lane work. Rows marked P describe a **merged-lane** design: they
+become cross-provider the moment one process serves two providers, which today is
+the ingress tier and nothing else.
 
-## 1. Every place one provider's outcome mutates state another provider reads
+## 1. Every place one lane's outcome mutates state another lane reads
+
+Read every row as *within one lane today* (P), *across lanes only after a merge*
+(still P, named here because the ingress is a merge), or *across lanes today* (X).
+On the desktop each provider has its own process, so a P row is a coupling between
+the bearers and accounts of a single lane: real, and the reason a lane's own queue
+is unfair to itself, but not a path by which Anthropic's wall reaches GLM. The three
+X rows are that path.
 
 ### 1.1 AIMD live ceiling — per-bearer counter, process-global parameters (P/U)
 
@@ -46,10 +68,12 @@ single piece of work.
 - **Reader:** `FairBearerLimiter.max_concurrent` / `.hard_max` inside every
   bearer's dispatch (`limiter.py:182-184`, `954`), then queue-depth admission
   (`proxy.py:8616`).
-- **Effect on the other provider:** the ceiling itself is per-bearer (a 429 on
-  Anthropic shrinks only the Anthropic limiter — good), but the *knob* is not
-  per-provider: `/ui/config` has one `MAX_CONCURRENT`, so an operator tightening
-  the walled lane collapses every sibling's live cap in the same process.
+- **Effect on the other bearer of the same lane:** the ceiling itself is per-bearer
+  (a 429 on one Anthropic account shrinks only that account's limiter — good), but
+  the *knob* is not per-bearer: `/ui/config` has one `MAX_CONCURRENT`, so an
+  operator tightening one walled bearer collapses every sibling bearer's live cap in
+  the same process. Across providers this holds only in a merged process.
+  Demonstrated: `test_one_knob_retunes_every_provider_limiter`.
   Demonstrated: `test_one_knob_retunes_every_provider_limiter`.
 
 ### 1.2 `bearer_limiters` / `bearer_state` — one registry, one lock (P)
@@ -68,8 +92,8 @@ single piece of work.
   (`proxy.py:9414`, `meter_recorder_context(lambda: config.bearer_state)`).
 - **Effect:** health latency is a sum over every bearer's `snapshot()`; invariant
   #4 requires <50 ms and Dokku kills the container at 5 s (`CLAUDE.md` invariant
-  #4). One provider with a deep queue lengthens the answer for every provider in
-  that process, and the unlabeled `inflight`/`queued` gauges attribute the sum to
+  #4). One bearer with a deep queue lengthens the answer for every other bearer in
+  that process — one lane's own seats, since no process mixes providers, and the unlabeled `inflight`/`queued` gauges attribute the sum to
   nobody. Both dicts are in-memory module globals with no persistence
   (`config.py:806-810`; only the Retry-After map is persisted,
   `limiter.py:352-368`), so any restart that isolates a lane at the unit level
@@ -78,17 +102,19 @@ single piece of work.
 ### 1.3 Fair queue — per-bearer queues, one process-global pacer (P)
 
 - **Shared object:** `pacing._dispatch_lock` + `pacing._last_dispatch_ts`
-  (`pacing.py:25-39`), bound once in `main()` (`proxy.py:9394-9395`).
+  (`pacing.py:18-19`; mutators `pacing.py:22-40`), bound once in `main()` (`proxy.py:9394-9395`).
 - **Mutator:** `_pace_dispatch` sets `_last_dispatch_ts` on every upstream POST.
 - **Reader:** every dispatch path that awaits `_pace_dispatch` before sending
-  (`pacing.py:5-10` says it plainly: "A single rate limiter across all bearers").
-- **Effect:** provider A's POST rate subtracts directly from provider B's. At
-  `THROTTLE_MIN_DISPATCH_GAP_MS=250` (a value the operator can set per host) A
-  can hold B to 4 POST/s regardless of B's own headroom. Demonstrated:
-  `test_global_pacer_serializes_two_providers`.
+  (`pacing.py:3` says it plainly: "A single rate limiter across all bearers").
+- **Effect (same process only):** bearer A's POST rate subtracts directly from
+  bearer B's. At `THROTTLE_MIN_DISPATCH_GAP_MS=250` (a value the operator can set
+  per host) A can hold B to 4 POST/s regardless of B's own headroom. On the desktop
+  A and B live in different units, so nothing is shared today; the coupling appears
+  the moment one process serves both, which is the merged design the rebuild must
+  not create. Demonstrated: `test_global_pacer_serializes_two_providers`.
 - **Already mitigated:** the queueing itself is per-bearer
   (`limiter.py:795-800`, `820-843`), so A's backlog does not sit in B's queue —
-  only the dispatch cadence is shared.
+  only the dispatch cadence is shared, and only inside one process.
 
 ### 1.4 Queue-depth admission — one aggregate verdict over mixed bearers (P)
 
@@ -99,9 +125,10 @@ single piece of work.
   `queue_admit_max_depth` / `admits_new_client` (`proxy.py:8616-8632`) and
   consumed by admission clients.
 - **Effect:** depth is summed across bearers and the published service time is
-  "the SLOWEST bearer's" (docstring `proxy.py:8452-8453`). A slow Anthropic
-  bearer therefore lowers the advertised admission depth for the GLM lane in the
-  same process, even though GLM's own queue is empty.
+  "the SLOWEST bearer's" (docstring `proxy.py:8452-8453`). A slow bearer therefore
+  lowers the advertised admission depth for every other bearer of that same lane in
+  that process. No live process mixes providers, so this is a per-lane coupling
+  today; it becomes a cross-provider one only in a merged-lane design.
 
 ### 1.5 Admission gate and plan-admission file (P/U)
 
@@ -110,16 +137,22 @@ single piece of work.
   and cleared by `/__throttle/resume` (`proxy.py:8764-8768`), read by
   `_admission_gate_closed` on every arrival.
 - **Shared object (cross-process file):** the lane report
-  `$XDG_RUNTIME_DIR/throttle-lanes.json` (`lanes.py:95-101`), read by
-  `lanes.plan_meter_used_percent` (`lanes.py:665-689`) through
+  `$XDG_RUNTIME_DIR/throttle-lanes.json` (`lanes.py:95-101`, reader `lanes.py:552-585`),
+  read by `lanes.plan_meter_used_percent` (`lanes.py:665-689`) through
   `_plan_lane_has_headroom` (`proxy.py:5131-5155`, called at `proxy.py:5116`,
-  `5164`, `5197`).
-- **Effect:** a drain/close aimed at one provider's lane refuses **every**
-  provider's arrivals on that listener until `resume`. In the file path, a
-  headerless 429 is classified "budget" (full pause) when the lane's row is
-  missing or stale — and with no exact-bearer binding configured the code falls
-  back to "every sibling must be fresh and below the line" (`proxy.py:5143-5147`),
-  so one provider's stale report drags another's 429 into a budget backoff.
+  `5164`, 5197 (`plan_meter_used_percent`) and 5288 (`_plan_lane_has_headroom`); on #159: defined 5198, `plan_meter_used_percent` called at 5183, 5231, 5264, and the function itself at 5355).
+- **Effect (in-process half):** a drain/close aimed at one lane's listener refuses
+  **every** arrival on that listener until `resume`. That is one lane's own traffic.
+- **Effect (file half, measured at both ends of the window):** a headerless 429 is
+  classified "budget" (full pause) when the lane's row is missing or stale, and with
+  no exact-bearer binding the code falls back to "every sibling must be fresh and
+  below the line" (`proxy.py:5143-5147`). At 09/12 00:14 BRT the producer was dead,
+  so the file did not exist and every lane sat in the "missing row" branch — the
+  coupling was total, not conditional. At 01:30 BRT the producer had been repaired by
+  a new generation (`/run/user/1000/throttle-lanes.json`, 2 428 B, 6 lanes,
+  refreshed every 900 s by `throttle-lanes.timer`), so the coupling is now
+  conditional on freshness. Both states are recorded because the row's truth depends
+  on which one holds, and it is the only cross-process file the hot path reads.
 - **Already mitigated:** `METER_BINDINGS` gives exact-bearer classification and
   is required when set (`proxy.py:5136-5142`); unset, the coupling is live.
 
@@ -234,9 +267,15 @@ single piece of work.
 - Per-lane state roots on the desktop (`XDG_STATE_HOME`,
   `zai-throttle-proxy.nix:18-19`) — overrides/retry-after/ledger do not cross
   lanes today.
+- The **bind address** is not per-lane state: `:8765` binds `0.0.0.0`
+  (`THROTTLE_HOST=0.0.0.0`; `ss -ltn` → `0.0.0.0:8765`) while every other lane
+  binds `127.0.0.1`. The lane that owns `/ui`, the ledger and the
+  owned-credential path is reachable from the LAN and the tailnet. That is an
+  exposure, not a lane coupling, and it is one reason this lane is last in the cut
+  order (03 §0).
 
-Every remaining row above is a *process-global* object or the shared unit; none
-of them has a per-provider key.
+Every remaining row in §1 is a *process-global* object, the shared unit, or a
+cross-process file; none of them has a per-provider key.
 
 ## 3. The runnable check
 
@@ -275,6 +314,11 @@ chain is scoped per provider or the spill becomes an explicit client opt-in.
 
 ## 4. Invariants the rebuild must satisfy, one line each, with the assertion
 
+Framing note: items 1–5, 7–8 and 10–12 are already satisfied *across lanes* today by
+process separation. They are invariants for a **merged** process (the ingress tier),
+not defects to fix in the per-lane units. Two-provider phrasing below describes that
+target architecture.
+
 1. **Per-provider limiter registry.** Writing a ceiling for provider A leaves B's limiter untouched — assert `A.hard_max == 1 and B.hard_max == 4` after one A-scoped write.
 2. **Per-provider dispatch cadence.** Two dispatches on different providers never serialize — assert elapsed of two concurrent dispatches `< MIN_DISPATCH_GAP_S` (0.2 s today; must be `<0.2`).
 3. **No silent spill.** A closed provider refuses its own role traffic instead of spending a sibling's allowance — assert `select_lane(role_of_A, state_with_A_closed) is None` unless the request carries an explicit overflow opt-in.
@@ -292,3 +336,11 @@ Each assertion is checkable with the same four-test harness: the first two are
 already written (`test_global_pacer_serializes_two_providers`,
 `test_one_knob_retunes_every_provider_limiter`), the rest map 1:1 onto the rows
 in §1.
+
+---
+
+## 5. Revision note (slice 10, 09/12/2026)
+
+Changes: the H1 and §1 title no longer claim cross-provider reach for rows that are per-lane; a class X was added naming the three couplings that really are cross-provider; §1.1, §1.4 and §1.5 were rewritten to say which side of the merge they describe; §1.5's file half now records both measured states (producer dead at 00:14, live at 01:30) instead of one; §4 gained a framing note; the shift range was corrected. §2 records that :8765 binds `0.0.0.0` while every other lane binds loopback — an exposure of the lane that owns `/ui` and the ledger, not a lane-to-lane coupling (detail in 03 §0).
+
+One review point about 02 was itself imprecise: the corrected shift ceiling is +93 (`metrics`), not +91.
