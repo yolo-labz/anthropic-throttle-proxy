@@ -9527,8 +9527,12 @@ def main() -> None:
 
     attach_api_capacity(app)
     # UI + control plane (standalone-repo addition; mounted at /ui/*).
+    from .ui.observatory_health_inputs import attach_process_health
     from .ui.routes import attach_ui
 
+    # THRVIZ-019: bind this process's own six health readings. attach_ui reads
+    # the key when it wires the renderer, so it must be set first.
+    attach_process_health(app)
     attach_ui(app)
     from .ui.usage import attach_usage
 
