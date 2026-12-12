@@ -140,6 +140,27 @@ async def hang_is_contained(env: Env) -> None:
     assert env.mocks["alpha"].inflight == 0, (
         f"{env.mocks['alpha'].inflight} hung upstream requests still held 5 s after their clients left"
     )
+    env.mocks["alpha"].mode = "ok"
+    again = await env.call("alpha", timeout=5)
+    assert again.status == 200, f"slots of the departed clients were not reusable: {again.status or again.error}"
+
+
+async def departed_queued_clients_are_not_dispatched(env: Env) -> None:
+    """Rows 5, 12: a client that leaves while it waits in the queue must never reach the provider."""
+    alpha = env.mocks["alpha"]
+    assert (await env.call("alpha")).status == 200  # settle the lane before the measurement
+    alpha.reset_counters()
+    alpha.mode, alpha.slow_s = "slow", 2.0
+    holders = asyncio.gather(*(env.call("alpha", timeout=15) for _ in range(2)))  # fill both slots
+    await asyncio.sleep(0.3)
+    leavers = await env.burst("alpha", 4, timeout=0.5)  # queue behind them, then walk away
+    assert all(r.status != 200 for r in leavers)
+    held = await holders
+    assert [r.status for r in held] == [200, 200], [r.status or r.error for r in held]
+    await asyncio.sleep(1.0)
+    assert len(alpha.arrivals) == 2, f"provider received {len(alpha.arrivals)} requests; 4 of the 6 clients had left the queue"
+    alpha.mode = "ok"
+    assert (await env.call("alpha", timeout=5)).status == 200
 
 
 async def crash_is_contained(env: Env, *, graceful: bool) -> None:

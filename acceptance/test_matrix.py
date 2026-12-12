@@ -27,6 +27,10 @@ async def test_queue_saturation_is_contained(env):
     await checks.queue_saturation_is_contained(env)
 
 
+async def test_departed_queued_clients_are_not_dispatched(env):
+    await checks.departed_queued_clients_are_not_dispatched(env)
+
+
 async def test_expired_credential_is_contained(env):
     await checks.expired_credential_is_contained(env)
 
@@ -55,6 +59,7 @@ async def test_closure_survives_restart_and_recovers(env):
         checks.hang_is_contained,
         checks.client_disconnect_releases_upstream,
         lambda e: checks.closure_survives_restart_and_recovers(e, reprobe_bound_s=1),
+        checks.departed_queued_clients_are_not_dispatched,
     ],
     ids=[
         "exhausted",
@@ -66,6 +71,7 @@ async def test_closure_survives_restart_and_recovers(env):
         "hang",
         "disconnect",
         "closure",
+        "departed-queue",
     ],
 )
 async def test_a_gateway_that_lies_about_its_health_fails(liar, check):

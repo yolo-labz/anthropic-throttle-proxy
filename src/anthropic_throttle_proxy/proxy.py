@@ -9569,6 +9569,10 @@ def main() -> None:
         "print": None,
         "loop": loop,
         "shutdown_timeout": config.SHUTDOWN_TIMEOUT_S,
+        # A client that leaves while the provider is silent must release its upstream
+        # request and its slot at once; without this the handler only learns of the
+        # disconnect at its next write, i.e. never for a hung provider.
+        "handler_cancellation": True,
     }
     if sockets:
         run_kwargs["sock"] = sockets

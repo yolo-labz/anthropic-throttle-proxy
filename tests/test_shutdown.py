@@ -30,6 +30,10 @@ def test_main_passes_shutdown_timeout_to_run_app(monkeypatch):
     proxy.main()
 
     assert captured.get("shutdown_timeout") == 123.0
+    # A client that leaves while the provider is silent must cancel its handler, or the
+    # upstream request and its slot stay held until the upstream read timeout
+    # (acceptance/checks.py::hang_is_contained measured exactly that).
+    assert captured.get("handler_cancellation") is True
 
 
 def test_main_uses_systemd_socket_activation(monkeypatch):

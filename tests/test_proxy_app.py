@@ -2981,8 +2981,8 @@ async def test_disconnected_held_waiter_leaves_queue_before_a_slot_frees(
 ) -> None:
     """PR #19: an unbounded wait must release a cancelled client's queue entry
     even if the occupied slot never completes; no later upstream spend."""
-    # TestServer enables cancellation, but production web.run_app defaults off.
-    # Match production or this test hides the stranded queue entry.
+    # Production now runs with handler cancellation on; this test keeps the polling
+    # path covered for a runner without it, where a stranded queue entry would hide.
     monkeypatch.setattr(client.server.runner.server, "handler_cancellation", False)
     _stream_setup(monkeypatch, hold_knob=True)
     auth = {"Authorization": "Bearer held-queue-disconnect"}

@@ -34,12 +34,17 @@ Not covered yet: stale quota telemetry shown as unknown, all providers unavailab
 dashboard crash, legacy runtime removed, sustained concurrency, memory pressure,
 property-based state machines.
 
-## Baseline, 12/12/2026, `throttler-lanes` at `8c78c14`
+## Results, 12/12/2026, `throttler-lanes`
 
-18 checks: **17 passed, 1 failed** in 90.6 s.
+| Engine revision | Result |
+|---|---|
+| `8c78c14` (before the fix) | 17 passed, 1 failed: `hang_is_contained`, one hung upstream request still held 5 s after its client left |
+| with `handler_cancellation` on `web.run_app` | 20 passed in 88.7 s (two checks were added with the fix) |
 
-- Failed: `hang_is_contained`. One of two hung upstream requests is still held 5 s after
-  its client left. Root cause not yet established.
-- The nine `Liar` runs all fail as required. The first run of the matrix let `Liar` pass
-  the saturation check (it asserted no provider-side arrival count); the check now counts
-  arrivals at both providers.
+The gateway only learned of a departed client at its next write, so a request waiting for
+the first byte of a silent provider kept its upstream connection and its slot until the
+upstream read timeout. `departed_queued_clients_are_not_dispatched` passed before and
+after the fix; it stays as a guard.
+
+The nine `Liar` runs of the first version found one weak check: saturation asserted no
+provider-side arrival count and let the liar pass. Every check is now run against `Liar`.
