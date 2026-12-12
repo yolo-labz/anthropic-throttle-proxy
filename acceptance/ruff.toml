@@ -1,0 +1,5 @@
+extend = "../pyproject.toml"
+line-length = 130
+
+[lint]
+extend-ignore = ["ASYNC109"]  # the client helper's timeout is the scenario's own deadline
