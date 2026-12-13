@@ -63,6 +63,11 @@ ignore = ["S101"]  # asserts in tests
 # Hash-pinned by reset_contract_adapter.py and experiment.py: editing the file
 # breaks the pin, so StrEnum (UP042) waits for a deliberate re-pin.
 "scripts/token-usage-lake/research/reset_readiness_v3.py" = ["UP042"]
+# publish_snapshot shells out to ssh/rsync with fixed argv (the same transport the retired
+# publish_live.sh used) and counts rows of the four constant fact tables; its test builds
+# throwaway DuckDB tables from the same constants.
+"scripts/token-usage-lake/research/publish_snapshot.py" = ["S603", "S607", "S608"]
+"scripts/token-usage-lake/research/test_publish_snapshot.py" = ["S608"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
