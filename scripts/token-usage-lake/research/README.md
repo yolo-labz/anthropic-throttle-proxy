@@ -328,29 +328,68 @@ What this does not do: it does not write to the live lake. Exporting the marts r
 with `sudo cp` from the Dokku host and verifies it read-only; making that copy-and-publish step run
 on a schedule from Dagster stays with the lake's single writer (Steward).
 
-## Live lake, refreshed by hand
+## Existing publisher and retained runtime
 
-A generation built from tonight's lake (`lake-live-20261117`) proved the read-mostly path end to
-end: copy the 148 MB lake off `ProxMox.Dokku`, verify it opens read-only, build nine marts (13.6 MB)
-in a few seconds, publish, and point Rill at the mirror. Two guards are worth keeping: compare the
-copy's row counts with `runtime/latest-complete.json` before trusting it, and expect the copy to lag
-the newest run — the file is live, so a copy is a point-in-time snapshot, never "the latest".
-
-`publish_live.sh` automates exactly that, and it is the only supported way to refresh from the live
-lake:
+`publish_live.sh` is the development entry point for the same existing publisher. Production uses
+the immutable `token-marts-publisher` package from this repository. The package pins Python through
+`flake.lock` and the DuckDB wheel version and SHA-256 through `uv.lock`.
 
 ```sh
-./publish_live.sh --dry-run   # copy + verify, stop before building
-./publish_live.sh             # copy, verify, build, publish, mirror, restart Rill
+./publish_live.sh --dry-run   # guarded copy and exact proof checks; no publication
+./publish_live.sh             # verified marts, object store, mirror, then local accepted pointer
 ```
 
-It reads the lake's completion receipt over SSH, exits when the run id has not moved (so an hourly
-timer costs one SSH round trip), copies the file with `sudo cp` on the host, checks the transfer
-hash, opens the copy read-only, refuses counts far below the receipt, then builds, publishes and
-mirrors. It never writes to the lake, never touches Dagster, and never opens the lake for write:
-the single-writer rule is intact, because the writer is Dagster and this only reads a copy of its
-output. State lives in `~/.local/state/token-usage-lake/publish-state.json`.
+The reader requires an accepted, quality-passed completed-run receipt. It copies only a closed
+checkpoint: no WAL, database mtime no later than completion, and identical database inode, size,
+mtime and receipt bytes before and after copying. It verifies the transfer SHA-256, opens the copy
+read-only, and requires exact producer fact counts and the exact source watermark. A moving
+checkpoint exits 75 with the accepted pointer unchanged; it does not relax the guard or stop the
+producer. This reuses the existing snapshot reader's consistency contract.
 
-A user timer drives it hourly (`token-marts-publish.timer`, `Persistent=true`); the unit lives in
-`~/.config/systemd/user/` today and should be adopted into Home Manager when the NixOS tree next
-touches these services.
+Each generation records its producer run, completion, source watermark, quality flags, input
+fingerprint, receipt SHA-256 and available version-three input-snapshot/frontier proofs. Accepted
+publication does not imply fresh source events: the producer's freshness flags remain unchanged.
+A reused run identity with different evidence, backward completion, regressing source watermark
+or short generation-name collision is refused. The package pins its temporary parent and passes
+that explicit path to the remote helper; differing remote TMPDIR settings cannot strand a copy.
+
+The existing exclusive `publish-live.lock` covers copy through publication. All nine marts must
+match their manifest's SHA-256, size, schema and row count. Publication uses the existing S3 client
+with deep verification; the verified local mirror follows. Only then does the publisher atomically
+replace `~/.local/state/token-usage-lake/publish-state.json`. Failure leaves that accepted local
+pointer in place. An identical accepted run is idempotent. The publisher never opens the producer
+database for write, changes Dagster, or adds a collector.
+
+Rill acceptance has a separate owner. This publisher preserves the held input and does not restart
+Rill. Keep `90-preserve-accepted-rill.conf` unchanged. The existing
+`token-marts-publish.timer` remains the only schedule.
+
+### Build, retain and activate the reviewed revision
+
+After the source PR has passed its exact-head checks and merged through `fleet-merge`, build the
+verified merged revision in a source checkout:
+
+```sh
+mkdir -p "$HOME/.local/share/token-usage-lake"
+nix build .#token-marts-publisher \
+  --out-link "$HOME/.local/share/token-usage-lake/publisher-current"
+publisherRoot=$(readlink -f "$HOME/.local/share/token-usage-lake/publisher-current")
+nix-store --query --roots "$publisherRoot"
+"$publisherRoot/bin/token-marts-publish" --dry-run
+```
+
+The out-link is a durable Nix GC root outside a disposable checkout. Keep it for as long as the
+service references this package. Inspect the generated
+`$publisherRoot/share/token-marts-publisher/60-immutable-publisher.conf`, then atomically replace
+only the existing `60-immutable-publisher.conf` with a symlink to that generated file. Record and
+compare the Rill-hold and timer hashes before and after. Run `systemctl --user daemon-reload`,
+compare persisted `systemctl --user cat token-marts-publish.service` with effective
+`systemctl --user show token-marts-publish.service -p ExecStart -p WorkingDirectory -p DropInPaths`,
+and start the existing service once. Verify the exit status, producer-bound manifest, all nine
+members, pointer and durable root before claiming publication. A valid executable with a deferred
+checkpoint is a runtime repair, not evidence of a newly published generation.
+
+The historical missing artifact `publisher-1ed1e65509d6` has no recoverable executable or
+build manifest in the retained directory. This package is a reviewed replacement, not a claimed
+reconstruction of those bytes. Never substitute that directory's dependencies or the historical
+unguarded copy/restart shell implementation as a fallback.

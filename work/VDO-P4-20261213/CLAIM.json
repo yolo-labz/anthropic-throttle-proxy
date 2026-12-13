@@ -1,0 +1,47 @@
+{
+  "schema": "vdo.owner-preserving-helper.v1",
+  "claim_key": "vdo-p4-publisher-recovery-20261213-a1",
+  "primary_owner": "infra:w18:p2",
+  "receiver_owner": "infra:w13:p1",
+  "helper": "delivery_evidence",
+  "authorization": "Current production-completion directive and Root scoped P4 repair delegation",
+  "status": "review-followup",
+  "source_base": "f198711be5c758add5939c093c14f4cbb56d0827",
+  "scope": [
+    "Existing token-marts-publish executable/runtime",
+    "Reviewed immutable packaging and durable root",
+    "Existing producer proof and accepted pointer invariants"
+  ],
+  "excluded": [
+    "Provider routing/quotas",
+    "Collectors or timers",
+    "Rill activation",
+    "Authority attribution implementation"
+  ],
+  "preserve": [
+    "90-preserve-accepted-rill.conf",
+    "Publisher lock",
+    "Run-bound producer proof",
+    "Accepted generation rules",
+    "Pointer-last publication"
+  ],
+  "custody": "Original immutable executable, wrapper and manifest are unavailable; retained directory contains dependency files only. A new reviewed artifact is required, not an asserted reconstruction.",
+  "current_unit": "token-marts-publish.service",
+  "missing_exec": "/nix/store/gljmk086iaaawkca678cq39ayivnp50z-publisher-1ed1e65509d6/publish_live.sh",
+  "created_at_utc": "2026-12-13T03:15:15.225543+00:00",
+  "runtime_build_job": "e145631a4258",
+  "required_gates_job": "ba04ede99e9c",
+  "read_only_runtime_probe": {
+    "job": "55bcd168334f",
+    "exit": 75,
+    "state": "deferred",
+    "publication_claimed": false
+  },
+  "independent_review": {
+    "reviewed_commit": "84d82ab9314a92786277d54938bd54909e898283",
+    "reviewer": "PROD0 Claude family",
+    "verdict": "ALLOW with two should-fix findings",
+    "sha256": "51d8601a9456e3326ff336ec5ef8143a7b0c1af48c6ed7fe62eef3971c9c1663",
+    "resolution": "Both findings fixed before activation; focused falsifiers and exact-head CI required"
+  }
+}

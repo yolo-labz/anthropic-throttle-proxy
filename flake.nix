@@ -8,6 +8,13 @@
       linuxSystems = [ "x86_64-linux" "aarch64-linux" ];
     in
     {
+      packages = nixpkgs.lib.genAttrs linuxSystems (system:
+        let pkgs = builtins.getAttr system nixpkgs.legacyPackages;
+        in {
+          token-marts-publisher = import ./scripts/token-usage-lake/research/publisher.nix {
+            inherit pkgs;
+          };
+        });
       devShells = nixpkgs.lib.genAttrs linuxSystems (system:
         let
           pkgs = builtins.getAttr system nixpkgs.legacyPackages;
