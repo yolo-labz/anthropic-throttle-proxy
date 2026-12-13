@@ -102,8 +102,14 @@ def credentials(alias=None):
 def configure(connection, settings=None):
     """Point a DuckDB connection at the object store. Returns the settings actually used."""
     settings = settings or credentials()
-    connection.execute("INSTALL httpfs")
-    connection.execute("LOAD httpfs")
+    directory = os.environ.get("DUCKDB_EXTENSION_DIRECTORY")
+    if directory:
+        # Pinned closure: the extension must already be in this directory; never download one.
+        connection.execute(f"SET extension_directory={_literal(directory)}")
+        connection.execute("LOAD httpfs")
+    else:
+        connection.execute("INSTALL httpfs")
+        connection.execute("LOAD httpfs")
     connection.execute(f"SET s3_endpoint={_literal(settings['endpoint'])}")
     connection.execute(f"SET s3_use_ssl={_literal(settings['use_ssl'])}")
     connection.execute("SET s3_url_style='path'")

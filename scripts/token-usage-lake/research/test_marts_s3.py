@@ -251,6 +251,25 @@ class ObjectStoreTests(unittest.TestCase):
             ("dokku-minio/token-lake/marts", "s3://token-lake/marts"),
         )
 
+    def test_pinned_extension_directory_loads_without_installing(self):
+        class Recorder:
+            def __init__(self):
+                self.statements = []
+
+            def execute(self, statement):
+                self.statements.append(statement)
+
+        os.environ["DUCKDB_EXTENSION_DIRECTORY"] = "/pinned/extensions"
+        recorder = Recorder()
+        objectstore.configure(recorder)
+        self.assertIn("SET extension_directory='/pinned/extensions'", recorder.statements)
+        self.assertIn("LOAD httpfs", recorder.statements)
+        self.assertNotIn("INSTALL httpfs", recorder.statements)
+        del os.environ["DUCKDB_EXTENSION_DIRECTORY"]
+        recorder = Recorder()
+        objectstore.configure(recorder)
+        self.assertIn("INSTALL httpfs", recorder.statements)
+
     def test_publish_then_reuse_is_idempotent(self):
         first = objectstore.publish(self.marts_dir, "fake/bucket/marts")
         self.assertFalse(first["reused"])
