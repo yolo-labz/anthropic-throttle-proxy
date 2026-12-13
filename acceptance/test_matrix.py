@@ -47,6 +47,14 @@ async def test_closure_survives_restart_and_recovers(env):
     await checks.closure_survives_restart_and_recovers(env, reprobe_bound_s=80)
 
 
+async def test_all_providers_unavailable_is_bounded_and_recovers(env):
+    await checks.all_providers_unavailable_is_bounded_and_recovers(env, alpha_recovery_bound_s=80)
+
+
+async def test_sustained_load_keeps_unrelated_provider_flat(env):
+    await checks.sustained_load_keeps_unrelated_provider_flat(env)
+
+
 @pytest.mark.parametrize(
     "check",
     [
@@ -60,6 +68,8 @@ async def test_closure_survives_restart_and_recovers(env):
         checks.client_disconnect_releases_upstream,
         lambda e: checks.closure_survives_restart_and_recovers(e, reprobe_bound_s=1),
         checks.departed_queued_clients_are_not_dispatched,
+        lambda e: checks.all_providers_unavailable_is_bounded_and_recovers(e, alpha_recovery_bound_s=1),
+        lambda e: checks.sustained_load_keeps_unrelated_provider_flat(e, duration_s=3),
     ],
     ids=[
         "exhausted",
@@ -72,6 +82,8 @@ async def test_closure_survives_restart_and_recovers(env):
         "disconnect",
         "closure",
         "departed-queue",
+        "all-down",
+        "sustained",
     ],
 )
 async def test_a_gateway_that_lies_about_its_health_fails(liar, check):

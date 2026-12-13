@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -257,3 +258,87 @@ async def closure_survives_restart_and_recovers(env: Env, *, reprobe_bound_s: fl
             return
         await asyncio.sleep(3)
     raise AssertionError(f"provider recovered but the gateway did not resume within {reprobe_bound_s}s")
+
+
+def rss_bytes(pids: list[int]) -> int:
+    """Resident set of the gateway processes, read from the OS (not from the gateway)."""
+    page = os.sysconf("SC_PAGE_SIZE")
+    total = 0
+    for pid in pids:
+        with open(f"/proc/{pid}/statm") as handle:
+            total += int(handle.read().split()[1]) * page
+    return total
+
+
+async def all_providers_unavailable_is_bounded_and_recovers(env: Env, *, alpha_recovery_bound_s: float) -> None:
+    """Mandate row "all providers unavailable": every provider refuses or fails. Callers get a structured,
+    prompt refusal; the providers are not hammered by retries; the gateway itself stays up; and service
+    returns on its own when the providers do (beta at once, the plan-quota provider within its reprobe bound)."""
+    alpha, beta = env.mocks["alpha"], env.mocks["beta"]
+    pids_before = env.target.pids()
+    alpha.mode, beta.mode = "exhausted", "auth"
+    first = [await env.call("alpha"), await env.call("beta")]
+    alpha_results, beta_results = await asyncio.gather(env.burst("alpha", 10, timeout=6), env.burst("beta", 10, timeout=6))
+    every = [*first, *alpha_results, *beta_results]
+    assert all(r.status in (401, 403, 429, 502, 503) for r in every), [r.status or r.error for r in every]
+    assert max(r.elapsed for r in every) < 3.0, f"a refusal took {max(r.elapsed for r in every):.1f}s: callers are being held"
+    for r in every:
+        payload = json.loads(r.body)
+        assert payload.get("type") == "error" or "error" in payload, "refusal is not a structured error"
+    assert len(alpha.arrivals) <= 3 and len(beta.arrivals) <= 12, (
+        f"retry storm against dead providers: alpha {len(alpha.arrivals)}, beta {len(beta.arrivals)} arrivals for 22 calls"
+    )
+    assert len(env.target.pids()) == len(pids_before), "a gateway process died while every provider was down"
+    alpha.mode = beta.mode = "ok"
+    deadline = time.monotonic() + 5
+    recovered = False
+    while time.monotonic() < deadline and not recovered:
+        recovered = (await env.call("beta")).status == 200
+        await asyncio.sleep(0.2)
+    assert recovered, "beta did not recover within 5s of its provider returning"
+    deadline = time.monotonic() + alpha_recovery_bound_s
+    while time.monotonic() < deadline:
+        if (await env.call("alpha")).status == 200:
+            return
+        await asyncio.sleep(1.0)
+    raise AssertionError(f"alpha did not recover within {alpha_recovery_bound_s}s of its provider returning")
+
+
+async def sustained_load_keeps_unrelated_provider_flat(
+    env: Env, *, duration_s: float = 20.0, rss_growth_limit: int = 64 << 20
+) -> None:
+    """Mandate rows "sustained concurrency" and (growth part of) "memory pressure": alpha is held saturated for
+    `duration_s` while beta takes steady traffic. Beta stays fast and error-free; every alpha caller is answered
+    (served or refused, none lost or hung); the provider-side concurrency bound holds; and the gateway's resident
+    memory, read from the OS, does not keep growing. It does not impose a cgroup memory limit."""
+    alpha, beta = env.mocks["alpha"], env.mocks["beta"]
+    alpha.mode = "slow"
+    alpha.slow_s = 0.4
+    pids = env.target.pids()
+    before = rss_bytes(pids) if pids else 0
+    stop = time.monotonic() + duration_s
+    alpha_results: list[Result] = []
+    beta_results: list[Result] = []
+
+    async def alpha_client() -> None:
+        while time.monotonic() < stop:
+            alpha_results.append(await env.call("alpha", timeout=40))
+
+    async def beta_client() -> None:
+        while time.monotonic() < stop:
+            beta_results.append(await env.call("beta", timeout=10))
+            await asyncio.sleep(0.1)
+
+    await asyncio.gather(*(alpha_client() for _ in range(8)), beta_client(), beta_client())
+    healthy(beta_results, 1.0, "sustained alpha load")
+    assert len(beta_results) >= 20, f"beta only made {len(beta_results)} calls: the load generator stalled"
+    lost = [r.status or r.error for r in alpha_results if r.status not in (200, 429, 503)]
+    assert not lost, f"alpha callers neither served nor refused: {lost}"
+    assert alpha.max_inflight <= 2, f"alpha provider saw {alpha.max_inflight} concurrent requests, bound is 2"
+    assert sum(r.status == 200 for r in alpha_results) >= 10, "alpha was starved: almost nothing was served under load"
+    assert alpha.completed >= 10, f"provider alpha completed {alpha.completed} requests: the gateway answered for it"
+    assert len(beta.arrivals) == len(beta_results), "beta provider saw a different number of requests than its clients made"
+    assert len(alpha.arrivals) <= len(alpha_results) + 8, "alpha arrivals exceed client calls: requests are being multiplied"
+    if pids:
+        growth = rss_bytes(pids) - before
+        assert growth < rss_growth_limit, f"gateway resident memory grew {growth >> 20} MiB in {duration_s:.0f}s of load"

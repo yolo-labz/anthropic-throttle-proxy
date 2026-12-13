@@ -53,6 +53,10 @@ class Target(abc.ABC):
     async def stop(self) -> None:
         """Stop every process of the gateway."""
 
+    def pids(self) -> list[int]:
+        """OS pids of every gateway process, for resource checks. Empty means "cannot observe", never "zero"."""
+        return []
+
     async def wait_ready(self, provider: str, timeout: float = 20.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
         last = "no attempt"
@@ -131,6 +135,9 @@ class ThrottlerLanes(Target):
             stderr=log,
         )
         await self.wait_ready(provider)
+
+    def pids(self) -> list[int]:
+        return [proc.pid for proc in self.procs.values() if proc.returncode is None]
 
     async def start(self, upstreams: dict[str, str], limits: dict[str, int], plan: set[str]) -> None:
         for provider, upstream in upstreams.items():

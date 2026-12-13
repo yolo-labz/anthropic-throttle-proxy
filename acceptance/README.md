@@ -30,9 +30,11 @@ in one process kills them all when asked to kill one; the matrix then shows that
 | `closure_survives_restart_and_recovers` | gateway restarts (durable state); provider recovers |
 | `test_a_gateway_that_lies_about_its_health_fails` | defective adapter falsely reports health: every check above must fail against `Liar` |
 
-Not covered yet: stale quota telemetry shown as unknown, all providers unavailable,
-dashboard crash, legacy runtime removed, sustained concurrency, memory pressure,
-property-based state machines.
+| `all_providers_unavailable_is_bounded_and_recovers` | all providers unavailable: prompt structured refusals, no retry storm, no gateway death, self-recovery (beta at once, plan-quota alpha within its reprobe bound) |
+| `sustained_load_keeps_unrelated_provider_flat` | sustained concurrency; growth part of memory pressure (resident memory read from the OS, bounded growth; no cgroup limit is imposed) |
+
+Not covered yet: stale quota telemetry shown as unknown, dashboard crash, legacy runtime removed,
+a hard memory limit (cgroup), property-based state machines.
 
 ## Results, 12/12/2026, `throttler-lanes`
 
