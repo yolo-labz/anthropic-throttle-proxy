@@ -282,6 +282,29 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(proof["sha256"], snapshot.digest(self.db))
         self.assertFalse(list(remote_default.iterdir()))
 
+    def test_publication_works_across_destination_filesystems(self):
+        # Secure random directories on Linux shared memory exercise real EXDEV boundaries.
+        memory_parent = Path("/dev") / "shm"
+        self.assertTrue(memory_parent.is_dir())
+        self.assertNotEqual(memory_parent.stat().st_dev, self.root.stat().st_dev)
+        for component in ("warehouse-modeler", "marts", "mirror"):
+            with (
+                self.subTest(component=component),
+                tempfile.TemporaryDirectory(
+                    prefix="publisher-filesystem-", dir=memory_parent
+                ) as alternate,
+            ):
+                self.state = self.root / ("state-" + component)
+                self.state.mkdir()
+                self.settings["state"] = str(self.state)
+                (self.state / component).symlink_to(alternate, target_is_directory=True)
+                self.store = self.root / ("store-" + component)
+                self.store.mkdir()
+                self.uploads.clear()
+                self.first_publish()
+                self.assertEqual(self.uploads, ["lake-aaaaaaaa"])
+                self.assertEqual(len(json.loads(self.old_manifest)["tables"]), 9)
+
     def test_existing_publish_lock_is_exclusive(self):
         self.state.mkdir()
         with (self.state / "publish-live.lock").open("a") as lock:

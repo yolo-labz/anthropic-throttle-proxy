@@ -208,7 +208,9 @@ def prior_generation(state, receipt, proof):
 
 def publish_locked(settings, dry_run=False):
     state = Path(settings["state"])
-    with tempfile.TemporaryDirectory(prefix=".publish-stage-", dir=state) as temporary:
+    warehouse = state / "warehouse-modeler"
+    warehouse.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".publish-stage-", dir=warehouse) as temporary:
         stage = Path(temporary)
         copied, proof = acquire(settings, stage)
         receipt = validate_receipt(proof["receipt"])
@@ -226,9 +228,8 @@ def publish_locked(settings, dry_run=False):
             }
         bound = provenance(receipt, proof)
         destination = state / "marts" / generation
-        source = state / "warehouse-modeler" / ("lake-" + generation + ".duckdb")
+        source = warehouse / ("lake-" + generation + ".duckdb")
         destination.parent.mkdir(exist_ok=True)
-        source.parent.mkdir(exist_ok=True)
         if source.exists():
             if digest(source) != proof["sha256"]:
                 raise ValueError("immutable warehouse copy differs")
@@ -239,10 +240,13 @@ def publish_locked(settings, dry_run=False):
             if manifest["source"]["sha256"] != proof["sha256"]:
                 raise ValueError("immutable mart source differs")
         else:
-            built = stage / "marts"
-            marts.build(source, built, provenance=bound)
-            verify_marts(built, bound)
-            os.rename(built, destination)
+            with tempfile.TemporaryDirectory(
+                prefix=".marts-stage-", dir=destination.parent
+            ) as temporary_marts:
+                built = Path(temporary_marts) / "marts"
+                marts.build(source, built, provenance=bound)
+                verify_marts(built, bound)
+                os.rename(built, destination)
         verified = objectstore.publish(destination, settings["base"], generation, deep=True)
         if verified.get("verified") is not True:
             raise ValueError("object store did not verify publication")
@@ -251,11 +255,14 @@ def publish_locked(settings, dry_run=False):
         if mirror.exists():
             verify_marts(mirror, bound)
         else:
-            downloaded = stage / "mirror"
-            manifest = json.loads((destination / "manifest.json").read_text())
-            objectstore.download(downloaded, settings["base"], generation, manifest=manifest)
-            verify_marts(downloaded, bound)
-            os.rename(downloaded, mirror)
+            with tempfile.TemporaryDirectory(
+                prefix=".mirror-stage-", dir=mirror.parent
+            ) as temporary_mirror:
+                downloaded = Path(temporary_mirror) / "mirror"
+                manifest = json.loads((destination / "manifest.json").read_text())
+                objectstore.download(downloaded, settings["base"], generation, manifest=manifest)
+                verify_marts(downloaded, bound)
+                os.rename(downloaded, mirror)
         # Rill has a separate acceptance owner. Preserve its held input and running process.
         pointer = {
             "lake_run": receipt["run_id"],
