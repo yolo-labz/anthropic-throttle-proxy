@@ -12,7 +12,6 @@
       "url": "https://artificialanalysis.ai/models/glm-5-4",
       "model_name": "GLM-5.4",
       "efforts": [
-        "high",
         "max"
       ]
     },
@@ -27,7 +26,6 @@
       "url": "https://artificialanalysis.ai/models/minimax-m4",
       "model_name": "MiniMax-M4",
       "efforts": [
-        "high",
         "max"
       ]
     },
@@ -44,30 +42,6 @@
       "efforts": [
         "max"
       ]
-    },
-    {
-      "url": "https://artificialanalysis.ai/models/glm-5-3",
-      "model_name": "GLM-5.3",
-      "efforts": [
-        "max"
-      ],
-      "comparison_only": true
-    },
-    {
-      "url": "https://artificialanalysis.ai/models/gpt-6-2-astra",
-      "model_name": "GPT-6.2 Astra",
-      "efforts": [
-        "high"
-      ],
-      "comparison_only": true
-    },
-    {
-      "url": "https://artificialanalysis.ai/models/muse-ember",
-      "model_name": "Muse Ember",
-      "efforts": [
-        "max"
-      ],
-      "comparison_only": true
     }
   ]
 }

@@ -76,7 +76,9 @@ def parse_public_page(raw: bytes, spec: dict, *, observed_at: float) -> tuple[li
     except (UnicodeError, ValueError) as error:
         raise SnapshotError("public_html_invalid") from error
     text = " ".join(" ".join(parser.parts).split())
-    versions = set(re.findall(r"Artificial Analysis Intelligence Index\s+v(\d+\.\d+\.\d+)", text))
+    versions = set(
+        re.findall(r"Artificial Analysis Intelligence Index\s+v(\d+\.\d+(?:\.\d+)?)\b", text)
+    )
     if len(versions) != 1:
         raise SnapshotError("public_methodology_missing_or_ambiguous")
     escaped = re.escape(name)

@@ -48,6 +48,12 @@ It does not take a Max score for a high runtime or read hidden script values.
 Each row records a SHA-256 of the raw HTML bytes; the snapshot also hashes the
 source manifest. This remains partial coverage of the configured cohort.
 
+The Intelligence Index moved from v5.0.2 to v5.1 on 18/12/2026. A version has
+two or three parts. Deprecated models carry no v5.1 score, and GLM-5.4 and
+MiniMax-M4 publish only Max and Low, so the example cohort requests those rows
+only. `reviewed_methodology_versions` still lists 5.0 and 5.0.2: selection
+holds with `benchmark_methodology_unreviewed` until the floors are reviewed.
+
 Every requested page must parse with one consistent methodology before the
 snapshot replaces its predecessor. A missing effort, changed FAQ, ambiguous
 data, or transport failure retains the last-good snapshot and writes a typed

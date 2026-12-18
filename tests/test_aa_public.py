@@ -56,6 +56,13 @@ def test_exact_visible_effort_and_raw_hash_only():
     assert rows[0]["pricing"]["input"] == 2.5
 
 
+@pytest.mark.parametrize("version", ["5.1", "5.0.2", "12.10"])
+def test_two_and_three_part_methodology_versions_are_read(version):
+    # The index moved from v5.0.2 to v5.1 on 18/12/2026; both shapes are one version.
+    _, parsed = parse_public_page(html(version=version), SPEC, observed_at=NOW)
+    assert parsed == version
+
+
 def test_explicit_deprecation_is_retained():
     rows, _ = parse_public_page(html(deprecated=True), SPEC, observed_at=NOW)
     assert rows[0]["lifecycle"]["status"] == "deprecated"
@@ -127,6 +134,12 @@ def test_official_page_cannot_redirect_the_fetch_to_another_host(tmp_path, monke
         (html(scores="80 (high), and 60 (high)"), "public_effort_scores_ambiguous"),
         (html().replace(b"scores", b"achieves"), "public_intelligence_faq_missing"),
         (html().replace(b"v5.0.2", b"changed version"), "public_methodology_missing_or_ambiguous"),
+        (
+            html().replace(
+                b"</body>", b"<p>Artificial Analysis Intelligence Index v5.1</p></body>"
+            ),
+            "public_methodology_missing_or_ambiguous",
+        ),
     ],
 )
 def test_unknown_variant_or_markup_drift_is_a_typed_failure(raw, reason):
