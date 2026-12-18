@@ -1,0 +1,57 @@
+{
+  "snapshot_max_age_seconds": 86400,
+  "quota_max_age_seconds": 1800,
+  "binding_max_age_seconds": 2592000,
+  "lifecycle_max_age_seconds": 604800,
+  "local_evidence_max_age_seconds": 604800,
+  "decision_max_age_seconds": 60,
+  "min_local_attempts": 30,
+  "minimum_dwell_seconds": 300,
+  "hysteresis_min_improvement": 0.1,
+  "allow_unknown_cash": false,
+  "allow_unknown_latency": true,
+  "profiles": {
+    "docs_research": {
+      "quality_retention": 0.0,
+      "min_intelligence": 36,
+      "objective": "cost",
+      "preferred_identities": []
+    },
+    "log_format": {
+      "quality_retention": 0.0,
+      "min_intelligence": 36,
+      "objective": "cost",
+      "preferred_identities": []
+    },
+    "bounded_edit": {
+      "quality_retention": 0.0,
+      "min_intelligence": 50,
+      "objective": "cost",
+      "preferred_identities": []
+    },
+    "multi_file": {
+      "quality_retention": 0.0,
+      "min_intelligence": 50,
+      "objective": "cost",
+      "preferred_identities": []
+    },
+    "critical": {
+      "quality_retention": 0.0,
+      "min_intelligence": 60,
+      "objective": "cost",
+      "preferred_identities": []
+    },
+    "general": {
+      "quality_retention": 0.95,
+      "objective": "cost"
+    }
+  },
+  "quota_reserve": {
+    "provider": "codex-subscription",
+    "used_fraction_threshold": 0.8,
+    "restricted_task_kinds": [
+      "docs_research",
+      "log_format"
+    ]
+  }
+}

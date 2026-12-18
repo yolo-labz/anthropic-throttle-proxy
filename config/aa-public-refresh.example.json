@@ -1,0 +1,73 @@
+{
+  "schema": "aa-public-refresh-config/1",
+  "pages": [
+    {
+      "url": "https://artificialanalysis.ai/models/gpt-6-2-sol",
+      "model_name": "GPT-6.2 Sol",
+      "efforts": [
+        "high"
+      ]
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/glm-5-4",
+      "model_name": "GLM-5.4",
+      "efforts": [
+        "high",
+        "max"
+      ]
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/gpt-6-3-astra",
+      "model_name": "GPT-6.3 Astra",
+      "efforts": [
+        "high"
+      ]
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/minimax-m4",
+      "model_name": "MiniMax-M4",
+      "efforts": [
+        "high",
+        "max"
+      ]
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/gemini-4-neon",
+      "model_name": "Gemini 4 Neon",
+      "efforts": [
+        "high"
+      ]
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/muse-ember-1-1",
+      "model_name": "Muse Ember 1.1",
+      "efforts": [
+        "max"
+      ]
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/glm-5-3",
+      "model_name": "GLM-5.3",
+      "efforts": [
+        "max"
+      ],
+      "comparison_only": true
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/gpt-6-2-astra",
+      "model_name": "GPT-6.2 Astra",
+      "efforts": [
+        "high"
+      ],
+      "comparison_only": true
+    },
+    {
+      "url": "https://artificialanalysis.ai/models/muse-ember",
+      "model_name": "Muse Ember",
+      "efforts": [
+        "max"
+      ],
+      "comparison_only": true
+    }
+  ]
+}
