@@ -11,6 +11,7 @@ from pathlib import Path
 # mkdtemp creates a fresh mode-0700 directory below the standard temporary parent.
 CHECKPOINT_PARENT = Path(tempfile.gettempdir())
 FACTS = ("calls", "requests", "tasks", "tool_invocations")
+PRODUCER_RECEIPT = "producer-receipt.json"
 
 
 class SnapshotDeferred(RuntimeError):
@@ -51,28 +52,38 @@ def identity(path):
 
 
 def copy_checkpoint(lake, receipt_path, parent=None):
-    """Use the existing snapshot reader's WAL, stat and unchanged-receipt contract."""
+    """Copy a receipt-bound producer checkpoint and prove the copy exact, WAL or not.
+
+    The pre-refusal on a live WAL or a lake mtime after the receipt defers on every
+    real attempt (the writer checkpoints only at close). Exactness is proved after
+    the copy instead: the lake identity and the receipt bytes must be unchanged,
+    and the caller's verify_copy compares the copied counts and watermark with the
+    receipt. A copy that lacks rows still in the WAL fails that comparison.
+    """
     lake, receipt_path = Path(lake), Path(receipt_path)
     receipt_bytes = receipt_path.read_bytes()
     receipt = validate_receipt(json.loads(receipt_bytes))
     wal = lake.with_suffix(lake.suffix + ".wal")
     before = identity(lake)
-    if wal.exists() or before[2] / 1e9 > receipt["completed_epoch"]:
-        raise SnapshotDeferred("writer active or checkpoint predates database")
     directory = Path(tempfile.mkdtemp(prefix="token-marts-checkpoint-", dir=parent))
     try:
         if shutil.disk_usage(directory).free < max(512 * 1024**2, before[1] * 2):
             raise OSError("insufficient checkpoint disk headroom")
         copied = directory / "source.duckdb"
         shutil.copyfile(lake, copied)
-        if wal.exists() or identity(lake) != before or receipt_path.read_bytes() != receipt_bytes:
+        if identity(lake) != before or receipt_path.read_bytes() != receipt_bytes:
             raise SnapshotDeferred("producer changed during checkpoint copy")
+        (directory / PRODUCER_RECEIPT).write_bytes(receipt_bytes)
         return {
             "path": str(copied),
             "sha256": digest(copied),
             "bytes": copied.stat().st_size,
             "receipt": receipt,
             "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+            "receipt_bytes": len(receipt_bytes),
+            # Checkpoint basis: what the source looked like when the exact copy was taken.
+            "wal_present_at_copy": wal.exists(),
+            "lake_mtime_lag_s": round(before[2] / 1e9 - receipt["completed_epoch"], 3),
         }
     except BaseException:
         shutil.rmtree(directory)

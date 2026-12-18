@@ -16,10 +16,27 @@ from pathlib import Path
 import duckdb
 import marts
 import objectstore
-from publish_snapshot import CHECKPOINT_PARENT, FACTS, SnapshotDeferred, digest, validate_receipt
+from publish_snapshot import (
+    CHECKPOINT_PARENT,
+    FACTS,
+    PRODUCER_RECEIPT,
+    SnapshotDeferred,
+    digest,
+    validate_receipt,
+)
 from snapshots import atomic_json
 
 HERE = Path(__file__).resolve().parent
+
+# A mismatched or torn checkpoint copy is retried a bounded number of times before the
+# run defers (exit 75): the producer checkpoints only at close, so an exact copy often
+# exists one attempt later. Every other failure still fails closed on first sight.
+CHECKPOINT_ATTEMPTS = 3
+CHECKPOINT_RETRY_DELAY_S = 20.0
+
+
+class CheckpointMismatch(ValueError):
+    """The copied checkpoint is not the exact production the receipt describes."""
 
 
 async def execute_ssh(argv, *, input=None, text=False, capture_output=False, stdout=None, check):
@@ -91,18 +108,32 @@ def acquire(settings, stage):
     ):
         raise ValueError("unexpected remote checkpoint location")
     local = stage / "source.duckdb"
+    receipt_source = source.parent / PRODUCER_RECEIPT
     try:
-        with local.open("wb") as stream:
-            remote(
-                settings["host"],
-                "sudo -n cat " + shlex.quote(str(source)),
-                stdout=stream,
-                timeout=180,
-            )
-        if local.stat().st_size != proof["bytes"] or digest(local) != proof["sha256"]:
-            raise ValueError("checkpoint transfer digest mismatch")
+        for original, target, size, sha256 in (
+            (source, local, proof["bytes"], proof["sha256"]),
+            (
+                receipt_source,
+                stage / PRODUCER_RECEIPT,
+                proof["receipt_bytes"],
+                proof["receipt_sha256"],
+            ),
+        ):
+            with target.open("wb") as stream:
+                remote(
+                    settings["host"],
+                    "sudo -n cat " + shlex.quote(str(original)),
+                    stdout=stream,
+                    timeout=180,
+                )
+            if target.stat().st_size != size or digest(target) != sha256:
+                raise CheckpointMismatch(f"checkpoint transfer digest mismatch: {target.name}")
     finally:
-        remote(settings["host"], "sudo -n rm -- " + shlex.quote(str(source)), timeout=30)
+        remote(
+            settings["host"],
+            "sudo -n rm -- " + shlex.join([str(source), str(receipt_source)]),
+            timeout=30,
+        )
         remote(settings["host"], "sudo -n rmdir -- " + shlex.quote(str(source.parent)), timeout=30)
     return local, proof
 
@@ -114,13 +145,18 @@ def verify_copy(source, receipt):
     ) as connection:
         actual = {name: connection.table(name).count("*").fetchall()[0][0] for name in FACTS}
         if actual != receipt["fact_counts"]:
-            raise ValueError("checkpoint counts differ from producer receipt")
+            raise CheckpointMismatch("checkpoint counts differ from producer receipt")
         watermark = connection.execute(
             "SELECT min(epoch(observed_through_brt) + 10800) FROM lake_watermark"
         ).fetchone()[0]
         if watermark != receipt["observed_through_epoch"]:
-            raise ValueError("checkpoint watermark differs from producer receipt")
+            raise CheckpointMismatch("checkpoint watermark differs from producer receipt")
     return actual
+
+
+# Copy-time observations, not receipt-derived facts: recorded in the generation
+# provenance, and excluded when a retained receipt is re-derived from the proof.
+CHECKPOINT_BASIS = ("checkpoint_wal_present_at_copy", "checkpoint_lake_mtime_lag_s")
 
 
 def provenance(receipt, proof):
@@ -136,6 +172,9 @@ def provenance(receipt, proof):
         "producer_receipt_sha256": proof["receipt_sha256"],
         "producer_input_fingerprint": receipt["input_fingerprint"],
     }
+    if "wal_present_at_copy" in proof:
+        result["checkpoint_wal_present_at_copy"] = proof["wal_present_at_copy"]
+        result["checkpoint_lake_mtime_lag_s"] = proof["lake_mtime_lag_s"]
     for key in (
         "version",
         "receipt_basis",
@@ -159,6 +198,33 @@ def verify_marts(directory, expected=None):
         raise ValueError("generation is not accepted")
     if source_proof["lake_quality_status"] != "passed":
         raise ValueError("generation quality has not passed")
+    retained = manifest.get("producer_receipt")
+    if retained is None:
+        # Existing accepted v1 generations remain readable; new promotions require the body.
+        if expected is not None:
+            raise ValueError("new generation is missing its original producer receipt")
+    else:
+        path = directory / PRODUCER_RECEIPT
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("producer receipt is not a regular retained artifact")
+        sha256, md5 = marts._digests(path)
+        if (
+            retained
+            != {
+                "file": PRODUCER_RECEIPT,
+                "bytes": path.stat().st_size,
+                "sha256": sha256,
+                "md5": md5,
+            }
+            or sha256 != source_proof["producer_receipt_sha256"]
+        ):
+            raise ValueError("retained producer receipt digest mismatch")
+        original = validate_receipt(json.loads(path.read_bytes()))
+        rebuilt = provenance(original, {"receipt_sha256": sha256})
+        if {k: v for k, v in rebuilt.items() if k not in CHECKPOINT_BASIS} != {
+            k: v for k, v in source_proof.items() if k not in CHECKPOINT_BASIS
+        }:
+            raise ValueError("retained producer receipt differs from generation proof")
     for name, item in manifest["tables"].items():
         if not name.replace("_", "").isalnum():
             raise ValueError("invalid mart name")
@@ -212,9 +278,28 @@ def publish_locked(settings, dry_run=False):
     warehouse.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".publish-stage-", dir=warehouse) as temporary:
         stage = Path(temporary)
-        copied, proof = acquire(settings, stage)
-        receipt = validate_receipt(proof["receipt"])
-        verify_copy(copied, receipt)
+        for attempt in range(1, CHECKPOINT_ATTEMPTS + 1):
+            try:
+                copied, proof = acquire(settings, stage)
+                receipt_path = stage / PRODUCER_RECEIPT
+                if (
+                    receipt_path.stat().st_size != proof["receipt_bytes"]
+                    or digest(receipt_path) != proof["receipt_sha256"]
+                ):
+                    raise CheckpointMismatch("copied producer receipt digest mismatch")
+                receipt = validate_receipt(json.loads(receipt_path.read_bytes()))
+                if receipt != proof["receipt"]:
+                    raise CheckpointMismatch(
+                        "copied producer receipt differs from checkpoint proof"
+                    )
+                verify_copy(copied, receipt)
+                break
+            except (SnapshotDeferred, CheckpointMismatch) as error:
+                if attempt == CHECKPOINT_ATTEMPTS:
+                    raise SnapshotDeferred(
+                        f"checkpoint not exact after {CHECKPOINT_ATTEMPTS} attempts: {error}"
+                    ) from error
+                time.sleep(CHECKPOINT_RETRY_DELAY_S)
         prior = prior_generation(state, receipt, proof)
         if prior is not None:
             return {"state": "unchanged", "generation": prior["generation"]}
@@ -244,7 +329,17 @@ def publish_locked(settings, dry_run=False):
                 prefix=".marts-stage-", dir=destination.parent
             ) as temporary_marts:
                 built = Path(temporary_marts) / "marts"
-                marts.build(source, built, provenance=bound)
+                manifest = marts.build(source, built, provenance=bound)
+                retained = built / PRODUCER_RECEIPT
+                shutil.copyfile(receipt_path, retained)
+                sha256, md5 = marts._digests(retained)
+                manifest["producer_receipt"] = {
+                    "file": PRODUCER_RECEIPT,
+                    "bytes": retained.stat().st_size,
+                    "sha256": sha256,
+                    "md5": md5,
+                }
+                atomic_json(built / "manifest.json", manifest)
                 verify_marts(built, bound)
                 os.rename(built, destination)
         verified = objectstore.publish(destination, settings["base"], generation, deep=True)
@@ -276,6 +371,8 @@ def publish_locked(settings, dry_run=False):
             "fact_counts": receipt["fact_counts"],
             "manifest_sha256": digest(destination / "manifest.json"),
             "source_sha256": proof["sha256"],
+            "producer_receipt_path": str(destination / PRODUCER_RECEIPT),
+            "producer_receipt_sha256": proof["receipt_sha256"],
             "rill_activation": "unchanged",
         }
 

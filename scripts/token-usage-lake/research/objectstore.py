@@ -4,7 +4,8 @@ Object store, not a shared file: readers never hold a lock on the writer's lake,
 httpfs reads only the byte ranges a query needs. Publishing is ordered so a consumer can never see
 a half-published generation:
 
-1. every mart object is uploaded under an immutable `<base>/<run_id>/` prefix,
+1. every mart and declared producer-receipt object is uploaded under an immutable
+   `<base>/<run_id>/` prefix,
 2. each object's size and ETag is re-read from the store and compared with the manifest,
 3. `manifest.json` (the commit marker) is uploaded last,
 4. `<base>/latest.json` is replaced to point at it.
@@ -31,6 +32,7 @@ from pathlib import Path
 
 import duckdb
 import s3client
+from publish_snapshot import PRODUCER_RECEIPT
 
 DEFAULT_BASE = "dokku-minio/token-lake/marts"
 MANIFEST = "manifest.json"
@@ -102,8 +104,15 @@ def credentials(alias=None):
 def configure(connection, settings=None):
     """Point a DuckDB connection at the object store. Returns the settings actually used."""
     settings = settings or credentials()
-    connection.execute("INSTALL httpfs")
-    connection.execute("LOAD httpfs")
+    directory = os.environ.get("DUCKDB_EXTENSION_DIRECTORY")
+    if directory:
+        # Pinned closure: the extension must already be present in the directory; never
+        # download one. A missing or wrong-version pin fails the load instead.
+        connection.execute(f"SET extension_directory={_literal(directory)}")
+        connection.execute("LOAD httpfs")
+    else:
+        connection.execute("INSTALL httpfs")
+        connection.execute("LOAD httpfs")
     connection.execute(f"SET s3_endpoint={_literal(settings['endpoint'])}")
     connection.execute(f"SET s3_use_ssl={_literal(settings['use_ssl'])}")
     connection.execute("SET s3_url_style='path'")
@@ -144,17 +153,33 @@ def _object_mode(entry, observed, *, uri, deep):
     return mode
 
 
+def publication_files(manifest):
+    """Return the fixed publication files, including an optional retained producer receipt."""
+    files = {name + ".parquet": entry for name, entry in manifest["tables"].items()}
+    receipt = manifest.get("producer_receipt")
+    if receipt is not None:
+        if not isinstance(receipt, dict) or receipt.get("file") != PRODUCER_RECEIPT:
+            raise ValueError("invalid producer receipt artifact name")
+        files[PRODUCER_RECEIPT] = receipt
+    return files
+
+
 def verify(manifest, base, run_id, *, deep=False):
     """Compare every published object with the manifest. Returns a receipt."""
     location, _ = split_base(base)
     checked = []
-    for name, entry in sorted(manifest["tables"].items()):
-        uri = f"{location}/{run_id}/{name}.parquet"
+    for filename, entry in sorted(publication_files(manifest).items()):
+        uri = f"{location}/{run_id}/{filename}"
         observed = stat(uri)
         if observed is None:
             raise ValueError(f"missing object: {uri}")
         mode = _object_mode(entry, observed, uri=uri, deep=deep)
-        checked.append({"table": name, "bytes": entry["bytes"], "checksum": mode})
+        label = (
+            {"artifact": "producer_receipt", "file": filename}
+            if filename == PRODUCER_RECEIPT
+            else {"table": filename.removesuffix(".parquet")}
+        )
+        checked.append({**label, "bytes": entry["bytes"], "checksum": mode})
     local = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
     return {
         "run_id": run_id,
@@ -205,14 +230,14 @@ def publish(marts_dir, base=DEFAULT_BASE, run_id=None, *, deep=False, dry_run=Fa
             "run_id": run_id,
             "base": base,
             "s3_uri": split_base(base)[1] + f"/{run_id}",
-            "objects": len(manifest["tables"]),
+            "objects": len(publication_files(manifest)),
             "verified": False,
         }
 
-    for name in sorted(manifest["tables"]):
-        _upload(marts_dir / f"{name}.parquet", f"{destination}/{name}.parquet")
-    _upload(manifest_path, f"{destination}/{MANIFEST}")
+    for filename in sorted(publication_files(manifest)):
+        _upload(marts_dir / filename, f"{destination}/{filename}")
     receipt = verify(manifest, base, run_id, deep=deep)
+    _upload(manifest_path, f"{destination}/{MANIFEST}")
     pointer = {"run_id": run_id, "manifest_sha256": receipt["manifest_sha256"]}
     pointer_path = marts_dir / POINTER
     pointer_path.write_text(json.dumps(pointer, sort_keys=True, indent=2) + "\n")
@@ -234,11 +259,11 @@ def download(destination, base=DEFAULT_BASE, run_id=None, manifest=None):
     run_id = run_id or str(manifest["created_epoch"]).replace(".", "-")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    for name, entry in sorted(manifest["tables"].items()):
-        target = destination / f"{name}.parquet"
-        target.write_bytes(_fetch(f"{location}/{run_id}/{name}.parquet"))
-        if _sha256_file(target) != entry["sha256"]:
-            raise ValueError(f"downloaded bytes for {name} do not match the manifest")
+    for filename, entry in sorted(publication_files(manifest).items()):
+        target = destination / filename
+        target.write_bytes(_fetch(f"{location}/{run_id}/{filename}"))
+        if target.stat().st_size != entry["bytes"] or _sha256_file(target) != entry["sha256"]:
+            raise ValueError(f"downloaded bytes for {filename} do not match the manifest")
     (destination / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return {
         "run_id": run_id,

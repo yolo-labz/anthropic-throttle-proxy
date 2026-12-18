@@ -243,6 +243,70 @@ class ObjectStoreTests(unittest.TestCase):
         objectstore.publish(self.marts_dir, "fake/bucket/marts")
         return json.loads((self.marts_dir / "manifest.json").read_text())
 
+    def add_producer_receipt(self):
+        payload = b' { "run_id": "retention-fixture" }\n\n'
+        path = self.marts_dir / objectstore.PRODUCER_RECEIPT
+        path.write_bytes(payload)
+        manifest_path = self.marts_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["producer_receipt"] = {
+            "file": objectstore.PRODUCER_RECEIPT,
+            "bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "md5": _md5(payload),
+        }
+        manifest_path.write_text(json.dumps(manifest))
+        return payload, manifest
+
+    def test_retained_producer_receipt_is_uploaded_verified_reused_and_downloaded(self):
+        payload, manifest = self.add_producer_receipt()
+        first = objectstore.publish(self.marts_dir, "fake/bucket/marts", deep=True)
+        self.assertEqual(len(first["objects"]), 2)
+        key = ("bucket", "marts/1000-5/" + objectstore.PRODUCER_RECEIPT)
+        self.assertEqual(self.fake.objects[key], payload)
+        self.assertTrue(
+            objectstore.publish(self.marts_dir, "fake/bucket/marts", deep=True)["reused"]
+        )
+        destination = self.tmp / "retained-mirror"
+        objectstore.download(destination, "fake/bucket/marts", manifest=manifest)
+        self.assertEqual((destination / objectstore.PRODUCER_RECEIPT).read_bytes(), payload)
+        self.fake.objects[key] = payload + b" "
+        with self.assertRaisesRegex(ValueError, "size mismatch"):
+            objectstore.publish(self.marts_dir, "fake/bucket/marts", deep=True)
+        with self.assertRaisesRegex(ValueError, "do not match the manifest"):
+            objectstore.download(
+                self.tmp / "tampered-mirror", "fake/bucket/marts", manifest=manifest
+            )
+
+    def test_receipt_verification_failure_preserves_store_pointer_and_retry_recovers(self):
+        self._publish()
+        pointer_key = ("bucket", "marts/latest.json")
+        prior = self.fake.objects[pointer_key]
+        payload, _ = self.add_producer_receipt()
+        receipt_key = "bucket/marts/second/" + objectstore.PRODUCER_RECEIPT
+        self.fake.suppress_etag.add(receipt_key)
+        with self.assertRaisesRegex(ValueError, "no ETag"):
+            objectstore.publish(self.marts_dir, "fake/bucket/marts", run_id="second", deep=True)
+        self.assertEqual(self.fake.objects[pointer_key], prior)
+        self.assertNotIn(("bucket", "marts/second/manifest.json"), self.fake.objects)
+        self.fake.suppress_etag.remove(receipt_key)
+        result = objectstore.publish(
+            self.marts_dir, "fake/bucket/marts", run_id="second", deep=True
+        )
+        self.assertTrue(result["verified"])
+        self.assertEqual(json.loads(self.fake.objects[pointer_key])["run_id"], "second")
+        self.assertEqual(
+            self.fake.objects[("bucket", "marts/second/" + objectstore.PRODUCER_RECEIPT)], payload
+        )
+
+    def test_receipt_artifact_name_cannot_redirect_publication(self):
+        _, manifest = self.add_producer_receipt()
+        manifest["producer_receipt"]["file"] = "../other.json"
+        (self.marts_dir / "manifest.json").write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "artifact name"):
+            objectstore.publish(self.marts_dir, "fake/bucket/marts")
+        self.assertFalse(self.fake.objects)
+
     def test_split_base_rejects_s3_uri(self):
         with self.assertRaises(ValueError):
             objectstore.split_base("s3://token-lake/marts")
@@ -250,6 +314,33 @@ class ObjectStoreTests(unittest.TestCase):
             objectstore.split_base("dokku-minio/token-lake/marts"),
             ("dokku-minio/token-lake/marts", "s3://token-lake/marts"),
         )
+
+    def test_pinned_extension_directory_loads_without_installing(self):
+        class Recorder:
+            def __init__(self):
+                self.statements = []
+
+            def execute(self, statement):
+                self.statements.append(statement)
+
+        settings = {
+            "endpoint": "minio:9000",
+            "access_key": "fixture",
+            "secret_key": "fixture",
+            "use_ssl": "false",
+        }
+        os.environ["DUCKDB_EXTENSION_DIRECTORY"] = "/pinned/extensions"
+        self.addCleanup(os.environ.pop, "DUCKDB_EXTENSION_DIRECTORY", None)
+        pinned = Recorder()
+        objectstore.configure(pinned, settings=settings)
+        self.assertIn("SET extension_directory='/pinned/extensions'", pinned.statements)
+        self.assertIn("LOAD httpfs", pinned.statements)
+        self.assertNotIn("INSTALL httpfs", pinned.statements)
+        os.environ.pop("DUCKDB_EXTENSION_DIRECTORY")
+        installing = Recorder()
+        objectstore.configure(installing, settings=settings)
+        self.assertIn("INSTALL httpfs", installing.statements)
+        self.assertNotIn("SET extension_directory='/pinned/extensions'", installing.statements)
 
     def test_publish_then_reuse_is_idempotent(self):
         first = objectstore.publish(self.marts_dir, "fake/bucket/marts")

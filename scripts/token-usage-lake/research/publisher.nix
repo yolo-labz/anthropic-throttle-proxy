@@ -22,6 +22,26 @@ let
     pythonImportsCheck = [ "duckdb" ];
   };
   python = pythonBase.withPackages (_: [ duckdb ]);
+  platform = if pkgs.stdenv.hostPlatform.isx86_64
+    then "linux_amd64" else "linux_arm64";
+  httpfs = pkgs.stdenvNoCC.mkDerivation {
+    pname = "duckdb-httpfs";
+    version = locked.version;
+    src = pkgs.fetchurl {
+      # The exact httpfs build for the locked DuckDB wheel, decompressed at build
+      # time: the closure never depends on ~/.duckdb or the network at run time.
+      url = "https://extensions.duckdb.org/v${locked.version}/${platform}/httpfs.duckdb_extension.gz";
+      sha256 = if pkgs.stdenv.hostPlatform.isx86_64
+        then "sha256-yIqWhjNrk9LN4+9XStcQHxx75TlqKvim61PJytHbLcI="
+        else "sha256-jsWrymU2hVGXQ+u2vEgLaTsUhgxJvxvKlgMQiug3qt0=";
+    };
+    nativeBuildInputs = [ pkgs.gzip ];
+    dontUnpack = true;
+    installPhase = ''
+      mkdir -p "$out/v${locked.version}/${platform}"
+      gzip -dc "$src" > "$out/v${locked.version}/${platform}/httpfs.duckdb_extension"
+    '';
+  };
 in pkgs.stdenvNoCC.mkDerivation {
   pname = "token-marts-publisher";
   version = "1";
@@ -37,12 +57,14 @@ in pkgs.stdenvNoCC.mkDerivation {
   inherit python;
   openssh = pkgs.openssh;
   dontBuild = true;
+  doInstallCheck = true;
   installPhase = ''
     mkdir -p "$out/libexec" "$out/bin" "$out/share/token-marts-publisher"
     cp *.py "$out/libexec/"
     makeWrapper "$python/bin/python" "$out/bin/token-marts-publish" \
       --add-flags "$out/libexec/publish_live.py" \
       --set TMPDIR /tmp \
+      --set DUCKDB_EXTENSION_DIRECTORY "${httpfs}" \
       --prefix PATH : "$openssh/bin"
     cat > "$out/share/token-marts-publisher/60-immutable-publisher.conf" <<EOF
     [Service]
@@ -50,6 +72,19 @@ in pkgs.stdenvNoCC.mkDerivation {
     ExecStart=
     ExecStart=$out/bin/token-marts-publish
     Environment=PY=$python/bin/python
+    Environment=DUCKDB_EXTENSION_DIRECTORY=${httpfs}
     EOF
+  '';
+  installCheckPhase = ''
+    runHook preInstallCheck
+    # The pinned httpfs loads with no INSTALL, no network and no writable ~/.duckdb.
+    work="$(mktemp -d)"
+    cp "$out"/libexec/*.py "$work"/
+    mkdir "$work/home"
+    ( cd "$work" && \
+      DUCKDB_EXTENSION_DIRECTORY="${httpfs}" HOME="$work/home" \
+      "$python/bin/python" -B -s -c 'import duckdb, objectstore; objectstore.configure(duckdb.connect(":memory:"), settings={"endpoint": "minio:9000", "access_key": "a", "secret_key": "s", "use_ssl": "false"}); print("pinned httpfs loaded without INSTALL")' )
+    rm -rf "$work"
+    runHook postInstallCheck
   '';
 }

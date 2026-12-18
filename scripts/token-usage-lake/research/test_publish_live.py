@@ -80,6 +80,9 @@ class PublisherTests(unittest.TestCase):
         remote = Path(proof["path"])
         copied = stage / "source.duckdb"
         shutil.copyfile(remote, copied)
+        shutil.copyfile(
+            remote.parent / snapshot.PRODUCER_RECEIPT, stage / snapshot.PRODUCER_RECEIPT
+        )
         shutil.rmtree(remote.parent)
         return copied, proof
 
@@ -123,6 +126,27 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(held.read_text(), "held")
         self.assertEqual(self.uploads, ["lake-aaaaaaaa"])
 
+    def test_original_receipt_bytes_survive_publication_and_mirror(self):
+        original = b"\n  " + json.dumps(self.receipt, indent=3).encode() + b"\n\n"
+        self.receipt_path.write_bytes(original)
+        self.first_publish()
+        manifest = json.loads(self.old_manifest)
+        for directory in (
+            self.state / "marts/lake-aaaaaaaa",
+            self.store / "lake-aaaaaaaa",
+            self.state / "mirror/lake-aaaaaaaa",
+        ):
+            with self.subTest(directory=directory):
+                retained = directory / snapshot.PRODUCER_RECEIPT
+                self.assertEqual(retained.read_bytes(), original)
+                self.assertEqual(snapshot.digest(retained), manifest["producer_receipt"]["sha256"])
+        self.assertEqual(manifest["producer_receipt"]["bytes"], len(original))
+        self.assertEqual(
+            manifest["producer_receipt"]["sha256"],
+            manifest["provenance"]["producer_receipt_sha256"],
+        )
+        self.assertFalse(list((self.state / "warehouse-modeler").glob(".publish-stage-*")))
+
     def test_same_run_is_idempotent(self):
         self.first_publish()
         self.assertEqual(publisher.publish(self.settings)["state"], "unchanged")
@@ -136,6 +160,33 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reused a run"):
             publisher.publish(self.settings)
         self.assert_prior()
+
+    def test_changed_checkpoint_receipt_object_is_refused(self):
+        acquire = self.acquire
+
+        def changed(settings, stage):
+            copied, proof = acquire(settings, stage)
+            proof["receipt"]["run_id"] = RUN_B
+            return copied, proof
+
+        with patch.object(publisher, "acquire", changed):
+            with self.assertRaisesRegex(snapshot.SnapshotDeferred, "3 attempts"):
+                publisher.publish(self.settings)
+        self.assertFalse((self.state / "publish-state.json").exists())
+        self.assertFalse(self.uploads)
+
+    def test_legacy_accepted_generation_is_not_backfilled(self):
+        self.first_publish()
+        directory = self.state / "marts/lake-aaaaaaaa"
+        manifest = json.loads(self.old_manifest)
+        del manifest["producer_receipt"]
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        (directory / snapshot.PRODUCER_RECEIPT).unlink()
+        legacy_manifest = (directory / "manifest.json").read_bytes()
+        self.assertEqual(publisher.publish(self.settings)["state"], "unchanged")
+        self.assertEqual((directory / "manifest.json").read_bytes(), legacy_manifest)
+        self.assertFalse((directory / snapshot.PRODUCER_RECEIPT).exists())
+        self.assertEqual((self.state / "publish-state.json").read_bytes(), self.pointer)
 
     def test_dry_run_publishes_nothing(self):
         result = publisher.publish(self.settings, dry_run=True)
@@ -161,26 +212,123 @@ class PublisherTests(unittest.TestCase):
                 self.receipt = old
         self.assertEqual(len(self.uploads), 1)
 
+    def _mismatch_then_deferred(self, message, mutate):
+        self.next_receipt()
+        old = copy.deepcopy(self.receipt)
+        mutate(self.receipt)
+        self.save_receipt()
+        verify = publisher.verify_copy
+        attempts = []
+
+        def counting(source, receipt, verify=verify, attempts=attempts):
+            attempts.append(1)
+            return verify(source, receipt)
+
+        sleeps = []
+        with (
+            patch.object(publisher, "verify_copy", counting),
+            patch("time.sleep", sleeps.append),
+        ):
+            with self.assertRaisesRegex(snapshot.SnapshotDeferred, message):
+                publisher.publish(self.settings)
+        self.assertEqual(len(attempts), publisher.CHECKPOINT_ATTEMPTS)
+        self.assertEqual(
+            sleeps,
+            [publisher.CHECKPOINT_RETRY_DELAY_S] * (publisher.CHECKPOINT_ATTEMPTS - 1),
+        )
+        self.assert_prior()
+        self.receipt = old
+
     def test_wrong_count_and_watermark_preserve_prior(self):
         self.first_publish()
-        self.next_receipt()
-        self.receipt["fact_counts"]["calls"] = 2
-        self.save_receipt()
-        with self.assertRaisesRegex(ValueError, "counts"):
-            publisher.publish(self.settings)
-        self.receipt["fact_counts"]["calls"] = 1
-        self.receipt["observed_through_epoch"] -= 1
-        self.save_receipt()
-        with self.assertRaisesRegex(ValueError, "watermark"):
-            publisher.publish(self.settings)
-        self.assert_prior()
+        self._mismatch_then_deferred(
+            "counts", lambda receipt: receipt["fact_counts"].update(calls=2)
+        )
+        self._mismatch_then_deferred(
+            "watermark",
+            lambda receipt: receipt.update(
+                observed_through_epoch=receipt["observed_through_epoch"] - 1
+            ),
+        )
 
-    def test_active_wal_defers_without_publication(self):
+    def test_active_wal_with_exact_counts_publishes_and_records_the_basis(self):
         self.first_publish()
         self.next_receipt()
         self.db.with_suffix(".duckdb.wal").write_text("fixture")
-        with self.assertRaises(snapshot.SnapshotDeferred):
-            publisher.publish(self.settings)
+        result = publisher.publish(self.settings)
+        self.assertEqual(result["state"], "published")
+        manifest = json.loads((self.state / "marts/lake-bbbbbbbb/manifest.json").read_text())
+        self.assertTrue(manifest["provenance"]["checkpoint_wal_present_at_copy"])
+        self.assertIsInstance(manifest["provenance"]["checkpoint_lake_mtime_lag_s"], float)
+        self.assertEqual(
+            json.loads((self.state / "publish-state.json").read_text())["lake_run"], RUN_B
+        )
+        self.assertEqual(
+            (self.state / "marts/lake-aaaaaaaa/manifest.json").read_bytes(), self.old_manifest
+        )
+
+    def test_lake_mtime_after_receipt_epoch_publishes_and_records_the_lag(self):
+        self.receipt["completed_epoch"] = self.db.stat().st_mtime - 140
+        self.save_receipt()
+        result = publisher.publish(self.settings)
+        self.assertEqual(result["state"], "published")
+        manifest = json.loads((self.state / "marts/lake-aaaaaaaa/manifest.json").read_text())
+        lag = manifest["provenance"]["checkpoint_lake_mtime_lag_s"]
+        self.assertFalse(manifest["provenance"]["checkpoint_wal_present_at_copy"])
+        self.assertGreaterEqual(lag, 139)
+        self.assertLessEqual(lag, 141)
+
+    def test_torn_checkpoint_copy_is_retried_before_deferring(self):
+        self.first_publish()
+        self.next_receipt()
+        acquire = self.acquire
+        attempts = []
+
+        def torn(settings, stage):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise snapshot.SnapshotDeferred("producer changed during checkpoint copy")
+            return acquire(settings, stage)
+
+        sleeps = []
+        with patch.object(publisher, "acquire", torn), patch("time.sleep", sleeps.append):
+            self.assertEqual(publisher.publish(self.settings)["state"], "published")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(sleeps, [publisher.CHECKPOINT_RETRY_DELAY_S])
+        self.assertEqual(
+            json.loads((self.state / "publish-state.json").read_text())["lake_run"], RUN_B
+        )
+
+    def test_persistent_torn_copy_defers_with_pointer_untouched(self):
+        self.first_publish()
+        self.next_receipt()
+        attempts = []
+
+        def torn(settings, stage):
+            attempts.append(1)
+            raise snapshot.SnapshotDeferred("producer changed during checkpoint copy")
+
+        sleeps = []
+        with patch.object(publisher, "acquire", torn), patch("time.sleep", sleeps.append):
+            with self.assertRaisesRegex(snapshot.SnapshotDeferred, "3 attempts"):
+                publisher.publish(self.settings)
+        self.assertEqual(len(attempts), publisher.CHECKPOINT_ATTEMPTS)
+        self.assertEqual(
+            sleeps, [publisher.CHECKPOINT_RETRY_DELAY_S] * (publisher.CHECKPOINT_ATTEMPTS - 1)
+        )
+        self.assert_prior()
+        self.assertFalse((self.state / "marts/lake-bbbbbbbb").exists())
+
+    def test_main_deferred_checkpoint_exits_75_without_touching_the_pointer(self):
+        self.first_publish()
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["publish_live.py"]),
+            patch.object(publisher, "publish", side_effect=snapshot.SnapshotDeferred("fixture")),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(publisher.main(), 75)
+        self.assertEqual(json.loads(output.getvalue())["state"], "deferred")
         self.assert_prior()
 
     def assert_checkpoint_race_refused(self, change):
@@ -241,6 +389,75 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different producer"):
             publisher.publish(self.settings)
         self.assert_prior()
+
+    def test_retained_receipt_tamper_or_loss_refuses_pointer_reuse(self):
+        self.first_publish()
+        path = self.state / "marts/lake-aaaaaaaa" / snapshot.PRODUCER_RECEIPT
+        original = path.read_bytes()
+        for replacement in (None, original + b" "):
+            with self.subTest(replacement=replacement):
+                if replacement is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(replacement)
+                with self.assertRaisesRegex(ValueError, "producer receipt"):
+                    publisher.publish(self.settings)
+                self.assert_prior()
+                path.write_bytes(original)
+
+    def test_receipt_download_failure_preserves_pointer_and_retry_recovers(self):
+        self.first_publish()
+        self.next_receipt()
+        download = self.download
+
+        def tamper(target, base, generation, manifest):
+            download(target, base, generation, manifest)
+            (target / snapshot.PRODUCER_RECEIPT).write_bytes(b"wrong receipt")
+
+        with patch.object(publisher.objectstore, "download", tamper):
+            with self.assertRaisesRegex(ValueError, "producer receipt digest"):
+                publisher.publish(self.settings)
+        self.assert_prior()
+        self.assertFalse((self.state / "mirror/lake-bbbbbbbb").exists())
+        self.assertFalse(list((self.state / "mirror").glob(".mirror-stage-*")))
+        self.assertEqual(publisher.publish(self.settings)["state"], "published")
+        expected = self.receipt_path.read_bytes()
+        for directory in ("marts", "mirror"):
+            self.assertEqual(
+                (self.state / directory / "lake-bbbbbbbb" / snapshot.PRODUCER_RECEIPT).read_bytes(),
+                expected,
+            )
+
+    def test_pointer_failure_retains_receipt_and_retry_reuses_generation(self):
+        self.first_publish()
+        self.next_receipt()
+        atomic_json = publisher.atomic_json
+
+        def fail_pointer(path, value):
+            if path == self.state / "publish-state.json":
+                raise OSError("injected pointer failure")
+            return atomic_json(path, value)
+
+        with patch.object(publisher, "atomic_json", fail_pointer):
+            with self.assertRaisesRegex(OSError, "injected pointer"):
+                publisher.publish(self.settings)
+        self.assert_prior()
+        directory = self.state / "marts/lake-bbbbbbbb"
+        before = {p.name: p.read_bytes() for p in directory.iterdir()}
+        incomplete = json.loads(before["manifest.json"])
+        del incomplete["producer_receipt"]
+        (directory / "manifest.json").write_text(json.dumps(incomplete))
+        (directory / snapshot.PRODUCER_RECEIPT).unlink()
+        with self.assertRaisesRegex(ValueError, "missing its original producer receipt"):
+            publisher.publish(self.settings)
+        self.assert_prior()
+        for name, payload in before.items():
+            (directory / name).write_bytes(payload)
+        self.assertEqual(publisher.publish(self.settings)["state"], "published")
+        self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, before)
+        self.assertEqual(
+            (directory / snapshot.PRODUCER_RECEIPT).read_bytes(), self.receipt_path.read_bytes()
+        )
 
     def test_bad_published_member_refuses_pointer_reuse(self):
         self.first_publish()
@@ -315,6 +532,45 @@ class PublisherTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_receipt_transfer_verifies_exact_bytes_and_cleans_remote_pair(self):
+        import hashlib
+
+        source = snapshot.CHECKPOINT_PARENT / "token-marts-checkpoint-owned" / "source.duckdb"
+        database, receipt = b"database fixture", b' { "accepted": true }\n'
+        proof = {
+            "path": str(source),
+            "bytes": len(database),
+            "sha256": hashlib.sha256(database).hexdigest(),
+            "receipt_bytes": len(receipt),
+            "receipt_sha256": hashlib.sha256(receipt).hexdigest(),
+        }
+        settings = {"host": "fixture", "lake": "/lake", "receipt": "/receipt"}
+        for corrupt in (False, True):
+            commands = []
+
+            def remote(host, command, *, commands=commands, corrupt=corrupt, **kwargs):
+                commands.append(command)
+                if "input" in kwargs:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(proof))
+                if command.startswith("sudo -n cat "):
+                    payload = receipt if command.endswith(snapshot.PRODUCER_RECEIPT) else database
+                    kwargs["stdout"].write(
+                        payload + (b"!" if corrupt and payload == receipt else b"")
+                    )
+
+            with self.subTest(corrupt=corrupt), tempfile.TemporaryDirectory() as temporary:
+                stage = Path(temporary)
+                with patch.object(publisher, "remote", remote):
+                    if corrupt:
+                        with self.assertRaisesRegex(ValueError, "transfer digest"):
+                            publisher.acquire(settings, stage)
+                    else:
+                        publisher.acquire(settings, stage)
+                        self.assertEqual((stage / snapshot.PRODUCER_RECEIPT).read_bytes(), receipt)
+                self.assertIn(str(source), commands[-2])
+                self.assertIn(str(source.parent / snapshot.PRODUCER_RECEIPT), commands[-2])
+                self.assertTrue(commands[-1].startswith("sudo -n rmdir -- "))
+
     def test_host_cannot_be_an_ssh_option_or_shell_fragment(self):
         for host in ("-oProxyCommand=bad", "host name", "host;command"):
             with self.subTest(host=host), patch.object(publisher.subprocess, "run") as run:
