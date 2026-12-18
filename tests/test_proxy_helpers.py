@@ -2216,6 +2216,7 @@ async def test_retry_after_state_restored_for_new_limiter(tmp_path, monkeypatch)
     # rediscover the same window with one fresh 429 on the first request.
     _reset_retry_after_registry(tmp_path, monkeypatch)
 
+    started = time.monotonic()
     lim = await proxy._get_bearer_limiter("bid1", "fair", 3)
     lim.note_retry_after(60)
     # Simulated restart: exit joins the background writer before the new process.
@@ -2226,7 +2227,9 @@ async def test_retry_after_state_restored_for_new_limiter(tmp_path, monkeypatch)
 
     restored = await proxy._get_bearer_limiter("bid1", "fair", 3)
 
-    assert restored.retry_after_remaining() > 50
+    # The window must survive the restart less only the time this test took. A fixed
+    # "> 50" failed with 49.2 on a loaded runner (CI run 788, 18/12/2026).
+    assert restored.retry_after_remaining() > 58 - (time.monotonic() - started)
 
 
 async def test_retry_after_restore_capped(tmp_path, monkeypatch) -> None:

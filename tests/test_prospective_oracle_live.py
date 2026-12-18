@@ -57,6 +57,10 @@ SCOPE_KEY = ("fixture-upstream", "account-one", MODEL)
 PUBLIC_BUDGET = "spec244-fixture"
 RETRY_AFTER = 3
 DONE = b"data: [DONE]\n\n"
+# Real-time bound for the strict experiments. Refusals here come from the budget,
+# never from a wait. The ledger save does real fsyncs, and a loaded runner stalled
+# them past the former 5 s bound (CI runs 784 and 789, 18/12/2026).
+REAL_WAIT_S = 60
 
 # Deliberately separate experiments, not provider defaults. A supported input
 # plus its unchanged output bound of 60 must fit <=100 units in ALL experiments.
@@ -97,7 +101,7 @@ def _runtime(endpoint, state_path, budgets):
         resolver=resolver,
         scopes=[Scope(SCOPE_KEY, budgets, str(state_path), True)],
         max_pending=4,
-        wait_timeout=5,
+        wait_timeout=REAL_WAIT_S,
         budget_label=PUBLIC_BUDGET,
         retry_after_s=RETRY_AFTER,
     )
@@ -121,7 +125,7 @@ async def _waves(client, path, keys, waves, release):
     results = []
     for _ in range(waves):
         release.clear()
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(2 * REAL_WAIT_S):
             responses = await asyncio.gather(
                 *(
                     client.post(path, json=_payload(path), headers={"Authorization": key})
@@ -177,6 +181,7 @@ async def strict_burst(monkeypatch, proxy_admission_state, tmp_path):
         runtime_module, "PersistenceOwner", partial(PersistenceOwner, clock=lambda: clock.now)
     )
     _ORIGINAL.configure_fixture_proxy(monkeypatch)
+    monkeypatch.setattr(config, "QUEUE_MAX_WAIT_S", REAL_WAIT_S)
 
     async def run(path, keys, *, budgets=TOKEN_BUDGET, waves=1, first_429=False):
         provider = _ORIGINAL.FixtureProvider(first_429)
