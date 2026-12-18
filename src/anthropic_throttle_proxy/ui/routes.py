@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 import ipaddress
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -49,6 +50,7 @@ from .. import project_share as _project_share
 from .. import proxy as _proxy
 from ..billing_reconciliation import BillingEstimate, BillingSettlement, reconcile_billing
 from ..limiter import FairBearerLimiter
+from ..minimax import retry_after as _header_delay
 from . import auth as _auth
 from . import closure as _closure
 from . import observatory_compare as comparison
@@ -83,6 +85,7 @@ class _BearerView(TypedDict, total=False):
     queued: int
     served: int
     last_ratelimit: dict[str, Any] | None
+    retry_after_observed_at: float
     unified: dict[str, Any] | None
     unified_at: float | None
     fable_bucket: dict[str, Any] | None
@@ -226,26 +229,9 @@ def _window_stale(unified: dict | None, rkey: str, now: float) -> bool:
     return reset is not None and now >= reset
 
 
-# (util, reset) key pairs per unified window, for the stale-strip pass.
-_UNIFIED_WINDOWS = (("util_5h", "reset_5h"), ("util_7d", "reset_7d"))
-
-
 def _live_unified(unified: dict | None, now: float) -> dict:
-    """Copy of ``unified`` with any stale window's utilisation dropped.
-
-    Feeds the canonical ``_binding_window`` / ``_binding_utilization`` selectors so
-    the status strip names the window actually holding the fleet back — a window
-    whose reset already elapsed carries a frozen reading and must not win binding
-    (it drops to the other live window, or None), instead of the old hardcoded
-    "5h" label reporting a reset window's stale value.
-    """
-    if not unified:
-        return {}
-    live = dict(unified)
-    for ukey, rkey in _UNIFIED_WINDOWS:
-        if _window_stale(unified, rkey, now):
-            live.pop(ukey, None)
-    return live
+    """Use the same reset boundary for both status and utilization as admission."""
+    return _proxy._unified_live_view(unified or {}, now)
 
 
 def _fleet_verdict(n: int, throttled: int, pacing: int) -> tuple[str, str, str]:
@@ -369,12 +355,12 @@ def _bucket_bearers(
     # (util, label, bearer_id, retry_after, evidence)
     binding: tuple[float, str, str, object, str] | None = None
     for b in bearers:
-        state, _util_5h, retry_after = _bearer_pacing_state(b)
+        live = _live_unified(b.get("unified"), now)
+        state, _util_5h, retry_after = _bearer_pacing_state({**b, "unified": live})
         if state == "throttled":
             throttled.append(b["bearer_id"])
         elif state == "pacing":
             pacing.append(b["bearer_id"])
-        live = _live_unified(b.get("unified"), now)
         util = _proxy._binding_utilization(live)
         label = _proxy._binding_window(live)
         if (
@@ -1127,6 +1113,22 @@ def _sort_subscription_rows(rows: list[dict]) -> None:
 _CLOSED_STATUSES = frozenset({"rejected", "exhausted", "refused", "error"})
 
 
+def _live_ratelimit(bstate: _BearerView, now: float) -> dict | None:
+    """Age the raw delay once for the strip, bearer and account views, not the receipt."""
+    meta = bstate.get("last_ratelimit")
+    observed = bstate.get("retry_after_observed_at")
+    if not meta or "retry-after" not in meta or observed is None:
+        return meta
+    live = meta.copy()
+    # Resolve either delta-seconds or an HTTP date at receipt time, then age once.
+    remaining = (_header_delay(meta, observed) or 0) - max(0.0, now - observed)
+    if remaining > 0:
+        live["retry-after"] = str(math.ceil(remaining))
+    else:
+        del live["retry-after"]
+    return live
+
+
 def _retry_after_text(last_ratelimit: dict | None) -> str:
     """Humanize the honoured Retry-After; empty when there is none to show."""
     raw = (last_ratelimit or {}).get("retry-after")
@@ -1325,6 +1327,7 @@ async def _collect_view(*, project: bool = True, source: str | None = None) -> d
         lim = cast(FairBearerLimiter | None, _proxy.bearer_limiters.get(bid))
         unified = bstate.get("unified")
         lim_snap = lim.snapshot() if lim is not None else None
+        ratelimit = _live_ratelimit(bstate, now)
         bearers.append(
             {
                 "bearer_id": bid,
@@ -1332,10 +1335,10 @@ async def _collect_view(*, project: bool = True, source: str | None = None) -> d
                 "inflight": bstate.get("inflight", 0),
                 "queued": bstate.get("queued", 0),
                 "served": bstate.get("served", 0),
-                "last_ratelimit": bstate.get("last_ratelimit"),
+                "last_ratelimit": ratelimit,
                 # `148806` in a column headed "retry-after" is a number the
                 # operator has to divide by 3600 mid-incident. It is 41h 20m.
-                "retry_after_in": _retry_after_text(bstate.get("last_ratelimit")),
+                "retry_after_in": _retry_after_text(ratelimit),
                 # The limiter's Retry-After window outlives the header that set it:
                 # a 37 h-closed account read as "resets in 10h 56m" (13/11/2026).
                 "closed": _closure.closed_until(lim_snap, unified, now),

@@ -6063,6 +6063,9 @@ async def _finalize_ratelimit_feedback(
     if not meta or telemetry_path:
         return
     bstate["last_ratelimit"] = meta
+    # The uncapped header is relative to this response, not the next dashboard read.
+    if "retry-after" in meta:
+        bstate["retry_after_observed_at"] = time.time()
     _publish_ratelimit_gauges(bid, meta)
     try:
         await _apply_unified(

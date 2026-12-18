@@ -80,6 +80,48 @@ async def page(monkeypatch) -> str:
         await client.close()
 
 
+@pytest.mark.parametrize("delay", ["90", "Fri, 13 Nov 2026 10:05:33 GMT"])
+async def test_retry_expiry_does_not_clear_weekly_rejection(monkeypatch, delay):
+    now = NOW
+    monkeypatch.setattr(routes.time, "time", lambda: now)
+    monkeypatch.setattr(accounts, "account_snapshot", lambda: [])
+    state = {}
+    limiter = routes.FairBearerLimiter(2, "fair", GMAIL)
+    monkeypatch.setattr(routes._proxy, "bearer_state", {GMAIL: state})
+    monkeypatch.setattr(routes._proxy, "bearer_limiters", {GMAIL: limiter})
+    attempt = routes._proxy._Attempt()
+    attempt.meta = {"retry-after": delay}
+    await routes._proxy._finalize_ratelimit_feedback(GMAIL, state, limiter, attempt, False)
+    limiter.note_retry_after(90)
+
+    async def snapshot():
+        view = await routes._collect_view(project=False)
+        (row,) = view["bearers"]
+        return row
+
+    now += 89
+    row = await snapshot()
+    assert not routes._proxy._bearer_usable(row, now)
+    assert row["retry_after_in"] == "<1m"
+    now += 1
+    row = await snapshot()
+    assert routes._proxy._bearer_usable(row, now)
+    assert not row["retry_after_in"]
+    assert accounts._locked_in({}, row, None, now) is None
+    assert routes._bucket_bearers([row], now)[0] == []
+    assert attempt.meta == {"retry-after": delay}  # render never edits the receipt
+
+    # Same expired delay, but with independent proof of an unspent rejection window.
+    state["unified"] = {"status_7d": "rejected", "util_7d": 1.0, "reset_7d": now + 600}
+    row = await snapshot()
+    assert not routes._proxy._bearer_usable(row, now)
+    assert routes._bucket_bearers([row], now)[0] == [GMAIL]
+    now += 600
+    row = await snapshot()
+    assert routes._proxy._bearer_usable(row, now)
+    assert routes._bucket_bearers([row], now)[0] == []
+
+
 def _row(html: str, label: str) -> str:
     match = re.search(rf'<tr id="subscription-{label}".*?</tr>', html, re.S)
     assert match, f"no subscription row for {label}"
