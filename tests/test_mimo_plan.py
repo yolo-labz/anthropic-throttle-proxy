@@ -830,3 +830,100 @@ def test_own_value_error_message_survives_but_driver_messages_never_do():
     leaky = RuntimeError("page.goto: https://platform.xiaomimimo.com/console?token=secret")
     assert "secret" not in _failure_reason(leaky, "xiaomi")
     assert _failure_reason(leaky, "xiaomi") == "console sample failed (RuntimeError)"
+
+
+# --- Live 19/12/2026: signed-out profile raised a bare KeyError every 15 min --
+
+
+def _run_unreadable_probe(monkeypatch, capsys, *, url, team=True, team_b=False, emit=()):
+    class Page:
+        def __init__(self):
+            self.url = url
+
+        def on(self, event, callback):
+            self.capture = callback
+
+        def goto(self, *args, **kwargs):
+            for path, body in emit:  # the sign-in redirect fires no plan API call at all
+                self.capture(
+                    SimpleNamespace(
+                        url="https://platform.xiaomimimo.com" + path,
+                        status=200,
+                        json=lambda body=body: body,
+                    )
+                )
+
+        def wait_for_timeout(self, ms):
+            clock[0] += ms / 1000
+
+        def evaluate(self, *args):
+            pytest.fail("no explicit read may run without verified base readings")
+
+    clock = [0.0]
+    monkeypatch.setattr(_probe["time"], "monotonic", lambda: clock[0])
+
+    @contextmanager
+    def attach(*args, **kwargs):
+        yield None, None, None, Page()
+
+    _set_probe_browser(monkeypatch, attach)
+    monkeypatch.setenv("MIMO_EXPECTED_ACCOUNT_ID", "expected")
+    if not team:
+        monkeypatch.delenv("MIMO_TEAM_PROJECT_ID")
+    if team_b:
+        monkeypatch.setenv("MIMO_TEAM_B_PROJECT_ID", "synthetic-b")
+        monkeypatch.setenv("MIMO_TEAM_B_EXPECTED_ACCOUNT_ID", "expected-b")
+    else:
+        monkeypatch.delenv("MIMO_TEAM_B_PROJECT_ID", raising=False)
+    assert _probe["main"]() == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("team", "team_b", "ids"),
+    [
+        (False, False, ["mimo:plan"]),
+        (True, False, ["mimo:plan", "mimo:team-owner"]),
+        (True, True, ["mimo:plan", "mimo:team-owner", "mimo:team-b"]),
+    ],
+)
+def test_signed_out_console_writes_fail_closed_rows_not_a_keyerror(
+    monkeypatch, capsys, team, team_b, ids
+):
+    result = _run_unreadable_probe(
+        monkeypatch,
+        capsys,
+        url="https://account.xiaomi.com/fe/service/login/password?sid=secret",
+        team=team,
+        team_b=team_b,
+    )
+    assert result["schema"] == 1
+    assert [lane["id"] for lane in result["lanes"]] == ids
+    for lane in result["lanes"]:
+        assert lane["status"] == "unknown" and "meters" not in lane
+        assert lane["reason"].startswith("MiMo console signed out")
+    assert "secret" not in json.dumps(result)
+
+
+def test_missing_base_readings_on_the_console_name_what_is_missing(monkeypatch, capsys):
+    result = _run_unreadable_probe(
+        monkeypatch,
+        capsys,
+        url="https://platform.xiaomimimo.com/console/plan-manage",
+        emit=[("/api/v1/userProfile", {"code": 0, "data": {"userId": "expected"}})],
+    )
+    reasons = {lane["reason"] for lane in result["lanes"]}
+    assert reasons == {"MiMo console readings not captured: detail, usage"}
+
+
+def test_unreadable_rows_read_unknown_never_healthy(tmp_path, monkeypatch):
+    report = _probe["unreadable_report"]("MiMo console signed out", NOW, team=True, team_b=False)
+    path = tmp_path / "mimo.json"
+    path.write_text(json.dumps(report))
+    monkeypatch.setenv("THROTTLE_MIMO_REPORT", str(path))
+    monkeypatch.setenv("THROTTLE_LANES_FILE", str(tmp_path / "absent.json"))
+    lanes._cache = None
+    rows = {r["id"]: r for r in lanes.view(NOW.timestamp())["lanes"]}
+    assert {r["status"] for r in rows.values()} == {"unknown"}
+    assert not any(r["meters"] for r in rows.values())
+    lanes._cache = None

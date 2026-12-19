@@ -276,6 +276,36 @@ def team_seat_b_lane(seat_response: object, now: datetime) -> dict:
 _UNSET = object()
 
 
+def unreadable_report(reason: str, now: datetime, *, team: bool, team_b: bool) -> dict:
+    """One fresh fail-closed row per configured lane when the console gave nothing.
+
+    Live 19/12/2026: the supervised `xiaomi` profile was signed out, the page sat
+    on the account sign-in form, no plan API call ever fired, and the bare
+    `observed["profile"]` lookup raised `KeyError` every 15 minutes. A raise skips
+    the report write, so the unit failed with no reason and the last (healthy)
+    meter was silently retained until it aged out. Writing the rows as unknown
+    says WHY, replaces any stale healthy meter, and nothing measured is implied.
+    `reason` is written by this script and carries no URL, id or cookie.
+    """
+    ids = ["mimo:plan", *(["mimo:team-owner"] * team), *(["mimo:team-b"] * team_b)]
+    return {
+        "schema": 1,
+        "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "intervalSeconds": 900,
+        "lanes": [{"id": i, "kind": "mimo", "status": "unknown", "reason": reason} for i in ids],
+    }
+
+
+def unreadable_reason(observed: dict, page) -> str | None:
+    """Why the base readings are absent, or None when all three arrived."""
+    missing = sorted({"profile", "detail", "usage"} - observed.keys())
+    if not missing:
+        return None
+    if urlsplit(page.url).netloc != "platform.xiaomimimo.com":
+        return "MiMo console signed out — sign in again on browser identity xiaomi"
+    return "MiMo console readings not captured: " + ", ".join(missing)
+
+
 def team_report(
     detail: dict,
     usage: dict,
@@ -410,6 +440,20 @@ def main() -> int:
         # from this navigation and is fetched explicitly below.
         while not {"profile", "detail", "usage"} <= observed.keys() and time.monotonic() < deadline:
             page.wait_for_timeout(200)
+        unreadable = unreadable_reason(observed, page)
+        if unreadable is not None:
+            print(
+                json.dumps(
+                    unreadable_report(
+                        unreadable,
+                        datetime.now(UTC),
+                        team=bool(team_project),
+                        team_b=bool(team_b_project),
+                    ),
+                    ensure_ascii=False,
+                )
+            )
+            return 0
         profile = observed["profile"]
         if profile.get("code") != 0 or str(profile["data"]["userId"]) != expected:
             raise ValueError("browser identity does not match the expected account")
