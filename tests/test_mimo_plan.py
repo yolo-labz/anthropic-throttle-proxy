@@ -92,6 +92,14 @@ def test_expired_plan_keeps_the_team_row_fresh():
         ({"code": 0, "data": None}, plan_usage()),
         (plan_detail(), {"code": 0, "data": None}),
         (plan_detail(), {"code": 0, "data": {"monthUsage": None}}),
+        (
+            {"code": 0, "data": {"planName": "Max", "expired": False}},
+            plan_usage(),
+        ),
+        (
+            plan_detail(),
+            {"code": 0, "data": {"monthUsage": {"items": [{"name": "month_total_token"}]}}},
+        ),
     ],
 )
 def test_missing_shapes_fail_with_a_readable_reason(detail, usage):
@@ -384,6 +392,38 @@ def _set_probe_browser(monkeypatch, attach):
     )
     monkeypatch.setenv("MIMO_EXPECTED_ACCOUNT_ID", "expected")
     monkeypatch.setenv("MIMO_TEAM_PROJECT_ID", "synthetic-project")
+
+
+def _set_probe_browser_page(monkeypatch, page):
+    @contextmanager
+    def attach(*args, **kwargs):
+        yield None, None, None, page
+
+    _set_probe_browser(monkeypatch, attach)
+
+
+class _ScriptedPage:
+    def __init__(self, responses=None):
+        self.responses = responses or {}
+
+    def on(self, event, callback):
+        self.capture = callback
+
+    def goto(self, *args, **kwargs):
+        for path, body in self.responses.items():
+            self.capture(
+                SimpleNamespace(
+                    url="https://platform.xiaomimimo.com" + path,
+                    status=200,
+                    json=lambda body=body: body,
+                )
+            )
+
+    def wait_for_timeout(self, ms):
+        pytest.fail("deadline already elapsed")
+
+    def evaluate(self, script, args):
+        pytest.fail("unverified identity must not read the team seat")
 
 
 def _emit_base_readings(capture, identity="expected"):
@@ -761,6 +801,42 @@ def test_probe_explicit_team_read_requires_verified_identity(monkeypatch, capsys
         result = json.loads(capsys.readouterr().out)
         assert result["lanes"][1]["id"] == "mimo:team-owner"
         assert result["lanes"][1]["meters"][0]["current"] == 250
+
+
+@pytest.mark.parametrize("team_b", [False, True])
+def test_probe_missing_console_capture_writes_fail_closed_report(monkeypatch, capsys, team_b):
+    clock = iter([0.0, 0.0, 21.0])
+    monkeypatch.setattr(_probe["time"], "monotonic", lambda: next(clock))
+    _set_probe_browser_page(monkeypatch, _ScriptedPage())
+    if team_b:
+        monkeypatch.setenv("MIMO_TEAM_B_PROJECT_ID", "synthetic-project-b")
+        monkeypatch.setenv("MIMO_TEAM_B_EXPECTED_ACCOUNT_ID", "expected-b")
+    assert _probe["main"]() == 0
+    result = json.loads(capsys.readouterr().out)
+    expected_ids = ["mimo:plan", "mimo:team-owner"]
+    if team_b:
+        expected_ids.append("mimo:team-b")
+    assert [lane["id"] for lane in result["lanes"]] == expected_ids
+    assert all(lane["status"] == "unknown" and "meters" not in lane for lane in result["lanes"])
+    assert all(
+        "console capture missing: profile,detail,usage" in lane["reason"]
+        for lane in result["lanes"]
+    )
+
+
+def test_probe_profile_without_user_id_is_identity_error(monkeypatch):
+    clock = iter([0.0, 0.0, 0.0])
+    monkeypatch.setattr(_probe["time"], "monotonic", lambda: next(clock))
+    page = _ScriptedPage(
+        {
+            "/api/v1/tokenPlan/detail": plan_detail(),
+            "/api/v1/tokenPlan/usage": plan_usage(),
+            "/api/v1/userProfile": {"code": 0, "data": {}},
+        }
+    )
+    _set_probe_browser_page(monkeypatch, page)
+    with pytest.raises(ValueError, match="identity"):
+        _probe["main"]()
 
 
 # --- 290: exhaustion classification + stale/unknown capacity fail-closed -----

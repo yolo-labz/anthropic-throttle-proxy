@@ -17,8 +17,18 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 
+def _profile_user_id(profile: object) -> str | None:
+    """The profile's userId, or None when the payload lacks one (never a KeyError)."""
+    data = profile.get("data") if isinstance(profile, dict) else None
+    if isinstance(data, dict) and data.get("userId") is not None:
+        return str(data["userId"])
+    return None
+
+
 def report(detail: dict, usage: dict, now: datetime) -> dict:
     """Allowlist measured fields; never forward cookies, API keys or raw responses."""
+    if not isinstance(detail, dict) or not isinstance(usage, dict):
+        raise ValueError("console response invalid")
     if detail.get("code") != 0 or usage.get("code") != 0:
         raise ValueError("console rejected the reading")
     plan = detail.get("data")
@@ -39,13 +49,15 @@ def report(detail: dict, usage: dict, now: datetime) -> dict:
     counters = [x for x in items if isinstance(x, dict) and x.get("name") == "month_total_token"]
     if len(counters) != 1:
         raise ValueError("monthly counter missing or ambiguous")
-    used, limit = counters[0]["used"], counters[0]["limit"]
+    used, limit = counters[0].get("used"), counters[0].get("limit")
     if any(type(x) not in (int, float) or not math.isfinite(x) for x in (used, limit)):
         raise ValueError("invalid credit counters")
     if used < 0 or limit <= 0:
         raise ValueError("invalid credit range")
     if type(plan.get("expired")) is not bool or not isinstance(plan.get("planName"), str):
         raise ValueError("plan state missing")
+    if not isinstance(plan.get("currentPeriodEnd"), str):
+        raise ValueError("plan period missing")
     reset = datetime.strptime(plan["currentPeriodEnd"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
     # A fully-consumed meter REFUSES regardless of what the calendar says: the
     # observed individual plan reported usedPercent 100.04 with a future reset
@@ -332,16 +344,33 @@ def read_team_b_seat(interactive, project: str, expected: str, deadline: float) 
             timeout=remaining_ms(20000),
         )
         profile = page.evaluate(_SEAT_FETCH_SCRIPT, [_USER_PROFILE_PATH, remaining_ms(15000)])
-        if profile.get("code") != 0 or str(profile["data"]["userId"]) != expected:
+        if profile.get("code") != 0 or _profile_user_id(profile) != expected:
             raise ValueError("Team B browser identity does not match the expected account")
         seat = page.evaluate(
             _SEAT_FETCH_SCRIPT,
             [f"/api/v1/project/{project}/teamTokenPlan/my/seat", remaining_ms(15000)],
         )
         verified = page.evaluate(_SEAT_FETCH_SCRIPT, [_USER_PROFILE_PATH, remaining_ms(15000)])
-        if verified.get("code") != 0 or str(verified["data"]["userId"]) != expected:
+        if verified.get("code") != 0 or _profile_user_id(verified) != expected:
             raise ValueError("Team B browser identity changed during the reading")
         return seat
+
+
+def _fail_closed_report(reason: str, now: datetime, *, team: bool, team_b: bool = False) -> dict:
+    """A valid report with explicit unknown rows when console capture failed."""
+    lanes = [{"id": "mimo:plan", "kind": "mimo", "status": "unknown", "reason": reason}]
+    if team:
+        lanes.append(_team_fail(reason))
+        if team_b:
+            row_b = _team_fail(reason)
+            row_b["id"] = _TEAM_B_LANE_ID
+            lanes.append(row_b)
+    return {
+        "schema": 1,
+        "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "intervalSeconds": 900,
+        "lanes": lanes,
+    }
 
 
 def main() -> int:
@@ -410,9 +439,17 @@ def main() -> int:
         # from this navigation and is fetched explicitly below.
         while not {"profile", "detail", "usage"} <= observed.keys() and time.monotonic() < deadline:
             page.wait_for_timeout(200)
-        profile = observed["profile"]
-        if profile.get("code") != 0 or str(profile["data"]["userId"]) != expected:
-            raise ValueError("browser identity does not match the expected account")
+        # The loop above also ends on its 20 s deadline: a slow or logged-out
+        # console then leaves captures missing, and indexing them raised a bare
+        # KeyError that _failure_reason can only report as "(KeyError)". Name
+        # the missing routes (our own constants, never payload data) and let
+        # the caller write a fail-closed report instead.
+        missing = [k for k in ("profile", "detail", "usage") if k not in observed]
+        profile = None
+        if not missing:
+            profile = observed["profile"]
+            if profile.get("code") != 0 or _profile_user_id(profile) != expected:
+                raise ValueError("browser identity does not match the expected account")
         # Coordinator fix (live protocol check 30/09): the initial plan-manage
         # navigation does NOT request Team My Seats — waiting for the passive
         # capture always timed out into a fail-closed row. After identity
@@ -420,7 +457,7 @@ def main() -> int:
         # session (bounded, same-origin, read-only). A fetch failure degrades
         # to a fail-closed team row, never to a skipped report write.
         seat = None
-        if team_project:
+        if team_project and not missing:
             try:
                 seat = page.evaluate(
                     _SEAT_FETCH_SCRIPT,
@@ -429,7 +466,12 @@ def main() -> int:
             except Exception:
                 seat = None
     now = datetime.now(UTC)
-    if team_project:
+    if missing:
+        reason = "console capture missing: " + ",".join(missing)
+        result = _fail_closed_report(
+            reason, now, team=bool(team_project), team_b=bool(team_b_project)
+        )
+    elif team_project:
         # A missing team response is itself a team failure: still write one
         # fresh fail-closed team row rather than retaining the old meter.
         # Prefer the explicit read; the passive capture is only a fallback.
