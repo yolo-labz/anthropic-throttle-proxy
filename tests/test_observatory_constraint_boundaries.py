@@ -220,6 +220,131 @@ def test_spend_validity_edge_is_stale_at_valid_until():
     assert row.remaining is row.unit is row.enforced is None
 
 
+# --- local concurrency and local pacing (in-process observations) ----------------
+
+
+def _local_snapshot(*, concurrency=None, pacing=None, max_age=60):
+    return _SNAPSHOT_AT_NOW(
+        credits=("ok", {"schema": 1, "accounts": []}),
+        bearer_state={},
+        local_concurrency=concurrency,
+        local_pacing=pacing,
+        local_max_age_s=max_age,
+    )
+
+
+def _concurrency_row(snap):
+    (row,) = [
+        r for r in project_api_constraints(snap, now=NOW) if r.kind == ConstraintKind.CONCURRENCY
+    ]
+    return row
+
+
+def _pacing_row(snap):
+    (row,) = [
+        r for r in project_api_constraints(snap, now=NOW) if r.kind == ConstraintKind.LOCAL_PACING
+    ]
+    return row
+
+
+def _concurrency_obs(clock, *, inflight=2, limit=3):
+    return {"observed_at": clock, "scope": "local proxy", "inflight": inflight, "limit": limit}
+
+
+def _pacing_obs(clock, *, live_cap=2, hard_cap=3):
+    return {
+        "observed_at": clock,
+        "scope": "local proxy",
+        "live_cap": live_cap,
+        "hard_cap": hard_cap,
+    }
+
+
+def _assert_fresh_local(row, kind):
+    assert (row.state, row.kind, row.unit) == (ConstraintState.CURRENT, kind, "slots")
+    assert (row.used, row.denominator, row.remaining) == (2, 3, None)
+    assert row.observed_at == _iso(NOW - 30)
+    assert row.scope and "local proxy" in row.scope
+    assert row.reset_at is None and row.provider is None
+    assert row.source != ConstraintSource.UNAVAILABLE
+
+
+def test_local_concurrency_fresh_observation_carries_counts_clock_and_scope():
+    row = _concurrency_row(_local_snapshot(concurrency=_concurrency_obs(_iso(NOW - 30))))
+    _assert_fresh_local(row, ConstraintKind.CONCURRENCY)
+
+
+def test_local_concurrency_stale_observation_withholds_counts():
+    row = _concurrency_row(
+        _local_snapshot(concurrency=_concurrency_obs(_iso(NOW - 61)), max_age=60)
+    )
+    assert row.state == ConstraintState.STALE
+    assert row.used is row.denominator is None
+    assert row.unit == "slots" and row.observed_at == _iso(NOW - 61)
+
+
+@pytest.mark.parametrize(
+    ("clock", "stored"),
+    [
+        (None, None),
+        ("2027-01-15T07:59:30", None),
+        (_iso(NOW + 1), _iso(NOW + 1)),
+        ("2027-01-15T05:00:00-03:00", None),
+    ],
+    ids=["missing", "no-offset", "future", "non-utc-offset"],
+)
+def test_local_concurrency_invalid_or_missing_clock_is_unknown(clock, stored):
+    row = _concurrency_row(_local_snapshot(concurrency=_concurrency_obs(clock)))
+    assert row.state == ConstraintState.UNKNOWN
+    assert row.used is row.denominator is None
+    assert row.observed_at == stored
+
+
+def test_local_pacing_fresh_observation_carries_live_and_hard_caps():
+    row = _pacing_row(_local_snapshot(pacing=_pacing_obs(_iso(NOW - 30))))
+    _assert_fresh_local(row, ConstraintKind.LOCAL_PACING)
+
+
+def test_local_pacing_stale_or_missing_stays_non_current():
+    stale = _pacing_row(_local_snapshot(pacing=_pacing_obs(_iso(NOW - 61)), max_age=60))
+    assert stale.state == ConstraintState.STALE
+    assert stale.used is stale.denominator is None
+    missing = _pacing_row(_local_snapshot())
+    assert (missing.state, missing.source) == (
+        ConstraintState.UNAVAILABLE,
+        ConstraintSource.UNAVAILABLE,
+    )
+    assert missing.reason == "No admitted local pacing observation"
+    assert missing.used is missing.denominator is missing.unit is None
+
+
+@pytest.mark.parametrize("clock", [None, _iso(NOW + 1)], ids=["missing", "future"])
+def test_local_pacing_invalid_clock_is_unknown(clock):
+    row = _pacing_row(_local_snapshot(pacing=_pacing_obs(clock)))
+    assert row.state == ConstraintState.UNKNOWN
+    assert row.used is row.denominator is None
+
+
+def test_local_observations_never_supply_a_subscription_window():
+    snap = _local_snapshot(
+        concurrency=_concurrency_obs(_iso(NOW - 10), inflight=1),
+        pacing=_pacing_obs(_iso(NOW - 10)),
+    )
+    rows = project_api_constraints(snap, now=NOW)
+    subscription = next(r for r in rows if r.kind == ConstraintKind.SUBSCRIPTION_WINDOW)
+    assert (subscription.state, subscription.source) == (
+        ConstraintState.UNAVAILABLE,
+        ConstraintSource.UNAVAILABLE,
+    )
+    assert subscription.used is subscription.remaining is subscription.denominator is None
+    assert subscription.reset_at is subscription.unit is None
+    assert all(
+        row.reset_at is None
+        for row in rows
+        if row.kind in (ConstraintKind.CONCURRENCY, ConstraintKind.LOCAL_PACING)
+    )
+
+
 # --- concurrency (no admitted source on main) ------------------------------------
 
 

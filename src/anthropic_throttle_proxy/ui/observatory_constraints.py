@@ -11,7 +11,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 
@@ -26,6 +26,8 @@ class ConstraintKind(StrEnum):
 class ConstraintSource(StrEnum):
     API_HEADERS = "API-key rate-limit headers (Anthropic format)"
     API_SPEND_RECEIPT = "API spend-limit receipt"
+    LOCAL_CONCURRENCY = "local proxy concurrency observation"
+    LOCAL_PACING = "local proxy pacing observation"
     UNAVAILABLE = "no admitted source"
 
 
@@ -89,6 +91,33 @@ def _clock(value: object) -> tuple[str | None, float | None]:
         except (ValueError, OverflowError, OSError):
             return None, None  # No usable source clock; the caller marks this unknown.
     return None, None
+
+
+def _utc_clock(value: object) -> tuple[str | None, float | None]:
+    stamp, epoch = _clock(value)
+    if stamp is None or epoch is None:
+        return None, None
+    if datetime.fromisoformat(stamp).utcoffset() != timedelta(0):
+        return None, None
+    return stamp, epoch
+
+
+def _local_scope(value: object) -> str | None:
+    if isinstance(value, str) and 0 < len(value.strip()) <= 120:
+        return value.strip()
+    return None
+
+
+def _local_clock_state(
+    observed: float | None, now: float, max_age: object, stale_reason: str
+) -> tuple[ConstraintState, str] | None:
+    if observed is None or observed > now:
+        return ConstraintState.UNKNOWN, "Observation clock is missing or invalid"
+    if type(max_age) is not int or max_age <= 0:
+        return ConstraintState.UNKNOWN, "Maximum observation age is unavailable"
+    if now - observed > max_age:
+        return ConstraintState.STALE, stale_reason
+    return None
 
 
 def _header_state(
@@ -233,6 +262,88 @@ def _spend_rows(snapshot: Mapping, now: float) -> list[ConstraintObservation]:
     return rows
 
 
+def _local_concurrency_rows(snapshot: Mapping, now: float) -> list[ConstraintObservation]:
+    raw = snapshot.get("local_concurrency")
+    if raw is None:
+        return []
+    entry = _object(raw)
+    observed_at, observed = _utc_clock(entry.get("observed_at"))
+    scope = _local_scope(entry.get("scope"))
+    inflight, limit = entry.get("inflight"), entry.get("limit")
+    verdict = _local_clock_state(
+        observed,
+        now,
+        snapshot.get("local_max_age_s"),
+        "Concurrency observation exceeds its maximum observation age",
+    )
+    if verdict is None and scope is None:
+        verdict = ConstraintState.UNKNOWN, "Observation scope is missing"
+    if verdict is None and not (
+        type(inflight) is int and inflight >= 0 and type(limit) is int and limit > 0
+    ):
+        verdict = ConstraintState.UNKNOWN, "Concurrency counts are invalid or incomplete"
+    state, reason = verdict or (
+        ConstraintState.CURRENT,
+        "In-process concurrency; observed inflight/cap, not a provider window",
+    )
+    current = state == ConstraintState.CURRENT
+    return [
+        ConstraintObservation(
+            ConstraintKind.CONCURRENCY,
+            ConstraintSource.LOCAL_CONCURRENCY,
+            state,
+            reason,
+            scope=f"Proxy local concurrency: {scope}" if scope else None,
+            dimension="inflight",
+            unit="slots",
+            denominator=limit if current else None,
+            used=inflight if current else None,
+            observed_at=observed_at,
+        )
+    ]
+
+
+def _local_pacing_rows(snapshot: Mapping, now: float) -> list[ConstraintObservation]:
+    raw = snapshot.get("local_pacing")
+    if raw is None:
+        return []
+    entry = _object(raw)
+    observed_at, observed = _utc_clock(entry.get("observed_at"))
+    scope = _local_scope(entry.get("scope"))
+    live_cap, hard_cap = entry.get("live_cap"), entry.get("hard_cap")
+    verdict = _local_clock_state(
+        observed,
+        now,
+        snapshot.get("local_max_age_s"),
+        "Local pacing observation exceeds its maximum observation age",
+    )
+    if verdict is None and scope is None:
+        verdict = ConstraintState.UNKNOWN, "Observation scope is missing"
+    if verdict is None and not (
+        type(live_cap) is int and type(hard_cap) is int and live_cap > 0 and hard_cap >= live_cap
+    ):
+        verdict = ConstraintState.UNKNOWN, "Local pacing counts are invalid or incomplete"
+    state, reason = verdict or (
+        ConstraintState.CURRENT,
+        "In-process AIMD live cap; local pacing ceiling, not a provider window",
+    )
+    current = state == ConstraintState.CURRENT
+    return [
+        ConstraintObservation(
+            ConstraintKind.LOCAL_PACING,
+            ConstraintSource.LOCAL_PACING,
+            state,
+            reason,
+            scope=f"Proxy local pacing: {scope}" if scope else None,
+            dimension="live cap",
+            unit="slots",
+            denominator=hard_cap if current else None,
+            used=live_cap if current else None,
+            observed_at=observed_at,
+        )
+    ]
+
+
 def project_api_constraints(
     snapshot: Mapping | None, *, now: float
 ) -> tuple[ConstraintObservation, ...]:
@@ -240,7 +351,12 @@ def project_api_constraints(
     snap = _object(snapshot)
     rows = []
     if snap.get("schema") == "api-capacity.v1" and math.isfinite(now):
-        rows = _header_rows(snap, now) + _spend_rows(snap, now)
+        rows = (
+            _header_rows(snap, now)
+            + _spend_rows(snap, now)
+            + _local_concurrency_rows(snap, now)
+            + _local_pacing_rows(snap, now)
+        )
     present = {row.kind for row in rows}
     return tuple(rows) + tuple(
         ConstraintObservation(

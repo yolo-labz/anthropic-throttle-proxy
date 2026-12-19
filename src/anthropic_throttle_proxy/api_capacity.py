@@ -55,6 +55,7 @@ except ImportError:  # pragma: no cover - exercised through `_guarded`
 CAPACITY_SCHEMA: Final[str] = "api-capacity.v1"
 ENV_RATE_MAX_AGE: Final[str] = "THROTTLE_API_RATELIMIT_MAX_AGE_S"
 DEFAULT_RATE_MAX_AGE_S: Final[int] = 300
+DEFAULT_LOCAL_MAX_AGE_S: Final[int] = 300
 MAX_CREDITS_BYTES: Final[int] = 256 * 1024  # same bound as the router's read
 SUBSCRIPTION_HREF: Final[str] = "/__throttle/admission"
 SUBSCRIPTION_POINTER: Final[str] = "/weekly_pacing"
@@ -428,6 +429,24 @@ def _hashed(normalized: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _local_concurrency_doc(value: object) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    fields = ("observed_at", "scope", "inflight", "limit")
+    if not isinstance(value, Mapping):
+        return dict.fromkeys(fields)
+    return {field: value.get(field) for field in fields}
+
+
+def _local_pacing_doc(value: object) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    fields = ("observed_at", "scope", "live_cap", "hard_cap")
+    if not isinstance(value, Mapping):
+        return dict.fromkeys(fields)
+    return {field: value.get(field) for field in fields}
+
+
 def snapshot(
     *,
     credits: tuple[str, dict[str, Any]],
@@ -436,6 +455,9 @@ def snapshot(
     api_label: str,
     now: float,
     rate_max_age_s: int = DEFAULT_RATE_MAX_AGE_S,
+    local_concurrency: Mapping[str, Any] | None = None,
+    local_pacing: Mapping[str, Any] | None = None,
+    local_max_age_s: int = DEFAULT_LOCAL_MAX_AGE_S,
     gate: str = "none",
 ) -> dict[str, Any]:
     """Pure: build the ``api-capacity.v1`` document from already-read inputs."""
@@ -449,6 +471,9 @@ def snapshot(
             {"lane": lane, "rate_limit": _rate_meter(bstate, now, rate_max_age_s)}
             for lane, bstate in _rate_lanes(bearer_state, candidate_bid, api_label)
         ],
+        "local_concurrency": _local_concurrency_doc(local_concurrency),
+        "local_pacing": _local_pacing_doc(local_pacing),
+        "local_max_age_s": local_max_age_s,
         "subscription": _link_meter(),
         "ratelimit_max_age_s": rate_max_age_s,
         "remote_access_gate": gate,
@@ -456,15 +481,82 @@ def snapshot(
     }
 
 
+def _limiter_local_inputs(now: float) -> dict[str, Any]:
+    """In-process concurrency and AIMD live-cap observation from allocated limiters."""
+    from . import config, limiter
+
+    limiters = getattr(config, "bearer_limiters", {})
+    if not isinstance(limiters, Mapping) or not limiters:
+        return {}
+    snapshots = []
+    for bearer_limiter in limiters.values():
+        snapshot_fn = getattr(bearer_limiter, "snapshot", None)
+        if not callable(snapshot_fn):
+            return {}
+        try:
+            snap = snapshot_fn()
+        except Exception:  # unreadable limiter state is not an observation
+            return {}
+        if not isinstance(snap, Mapping):
+            return {}
+        snapshots.append(snap)
+    count = len(snapshots)
+    scope = f"local proxy ({count} bearer limiter{'s' if count != 1 else ''})"
+    observed_at = _iso(now)
+    inflight = limit = live_cap = hard_cap = 0
+    for snap in snapshots:
+        values = [
+            snap.get(key) for key in ("inflight", "priority_inflight", "max_concurrent", "hard_max")
+        ]
+        if any(type(value) is not int or value < 0 for value in values):
+            return {
+                "local_concurrency": {
+                    "observed_at": observed_at,
+                    "scope": scope,
+                    "inflight": None,
+                    "limit": None,
+                },
+                "local_pacing": {
+                    "observed_at": observed_at,
+                    "scope": scope,
+                    "live_cap": None,
+                    "hard_cap": None,
+                },
+            }
+        total, priority, cap, hard = values
+        if cap <= 0 or hard <= 0:
+            return {}
+        inflight += limiter.normal_busy(total, priority)
+        limit += cap
+        live_cap += cap
+        hard_cap += hard
+    return {
+        "local_concurrency": {
+            "observed_at": observed_at,
+            "scope": scope,
+            "inflight": inflight,
+            "limit": limit,
+        },
+        "local_pacing": {
+            "observed_at": observed_at,
+            "scope": scope,
+            "live_cap": live_cap,
+            "hard_cap": hard_cap,
+        },
+    }
+
+
 def _live_inputs() -> dict[str, Any]:
     from . import config, proxy
 
     cache = getattr(proxy, "_api_key_cache", None)
+    observed = time.time()
     return {
         "credits_path": config.API_CREDITS_FILE,
         "bearer_state": config.bearer_state,
         "candidate_bid": cache[2] if isinstance(cache, tuple) and len(cache) > 2 else None,
         "api_label": config.API_KEY_LABEL,
+        **_limiter_local_inputs(observed),
     }
 
 
@@ -510,8 +602,8 @@ def gate_state() -> str:
 
 
 def current() -> dict[str, Any]:
-    now = time.time()
     live = _live_inputs()
+    now = time.time()
     return snapshot(
         credits=read_credits(live.pop("credits_path"), now),
         now=now,
