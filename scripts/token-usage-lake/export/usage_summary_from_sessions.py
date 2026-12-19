@@ -99,7 +99,7 @@ class FileScan:
     """The usage-bearing messages of one transcript, plus its compaction marks."""
 
     def __init__(self) -> None:
-        self.calls: list[tuple[dt.datetime, str, str, dict[str, int | None]]] = []
+        self.calls: list[tuple[dt.datetime, str, str, dict[str, int | None], str | None]] = []
         self.compactions: list[dt.datetime] = []
         self.name: str | None = None
         self.last_model: tuple[str, str] | None = None
@@ -140,16 +140,33 @@ class FileScan:
             if self.last_model is None:
                 return
             provider, model = self.last_model
-        self.calls.append((when, provider, model, _usage(message.get("usage"))))
+        entry_id = entry.get("id")
+        self.calls.append(
+            (
+                when,
+                provider,
+                model,
+                _usage(message.get("usage")),
+                entry_id if isinstance(entry_id, str) else None,
+            )
+        )
 
-    def rows(self) -> list[tuple[str, str, str | None, str, dict[str, int | None]]]:
-        """``(provider, model, pane, role, counts)`` per call, compaction-aware."""
+    def rows(
+        self,
+        seen: set[tuple[str, str]] | None = None,
+        root_id: str | None = None,
+    ) -> list[tuple[str, str, str | None, str, dict[str, int | None]]]:
+        """``(provider, model, pane, role, counts)`` per call, compaction-aware.
+
+        A keyed entry (root session id + entry id) already emitted by an earlier
+        file is skipped: a fork repeats its parent's entries verbatim.
+        """
         marks = sorted(self.compactions)
         taken: set[int] = set()
         roles: dict[int, str] = {}
         for mark in marks:
             best = None
-            for index, (when, _p, _m, _c) in enumerate(self.calls):
+            for index, (when, _p, _m, _c, _id) in enumerate(self.calls):
                 if index in taken:
                     continue
                 if when > mark:
@@ -159,10 +176,15 @@ class FileScan:
             if best is not None:
                 taken.add(best)
                 roles[best] = "compaction"
-        return [
-            (provider, model, self.name, roles.get(index, "turn"), counts)
-            for index, (_when, provider, model, counts) in enumerate(self.calls)
-        ]
+        out: list[tuple[str, str, str | None, str, dict[str, int | None]]] = []
+        for index, (_when, provider, model, counts, entry_id) in enumerate(self.calls):
+            if seen is not None and root_id is not None and entry_id is not None:
+                key = (root_id, entry_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+            out.append((provider, model, self.name, roles.get(index, "turn"), counts))
+        return out
 
 
 class _Bucket:
@@ -212,17 +234,70 @@ def _merge(
     ]
 
 
+def _session_header(path: Path) -> tuple[str, str | None] | None:
+    """A transcript's ``session`` header as ``(id, parentSession)``, or None."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    return None
+                if not isinstance(entry, dict) or entry.get("type") != "session":
+                    return None
+                session_id = entry.get("id")
+                if not isinstance(session_id, str) or not session_id:
+                    return None
+                parent = entry.get("parentSession")
+                return session_id, parent if isinstance(parent, str) and parent else None
+    except OSError:
+        return None
+    return None
+
+
+def _root_session_id(path: Path, headers: dict[Path, tuple[str, str | None] | None]) -> str | None:
+    """Follow ``parentSession`` while the referenced file exists; cycle-safe."""
+    seen: set[Path] = set()
+    current = path
+    root: str | None = None
+    while True:
+        try:
+            resolved = current.resolve()
+        except OSError:
+            resolved = current
+        if resolved in seen:
+            break
+        seen.add(resolved)
+        if resolved not in headers:
+            headers[resolved] = _session_header(resolved)
+        header = headers[resolved]
+        if header is None:
+            break
+        session_id, parent = header
+        root = session_id
+        if parent is None:
+            break
+        parent_path = Path(parent)
+        if not parent_path.is_file():
+            break
+        current = parent_path
+    return root
+
+
 def scan(
     roots: list[Path], window_start: dt.datetime, window_end: dt.datetime
 ) -> tuple[list[dict[str, object]], int, int]:
     """Walk every transcript; return (rows, files_scanned, files_skipped)."""
     merged: list[tuple[str, str, str | None, str, dict[str, int | None]]] = []
     scanned = skipped = 0
+    seen: set[tuple[str, str]] = set()
+    headers: dict[Path, tuple[str, str | None] | None] = {}
     for root in roots:
         for path in sorted(root.rglob("*.jsonl")):
             try:
                 if dt.datetime.fromtimestamp(path.stat().st_mtime, dt.UTC) < window_start:
                     continue  # written before the window opened
+                root_id = _root_session_id(path, headers)
                 transcript = FileScan()
                 with path.open("r", encoding="utf-8", errors="replace") as handle:
                     for line in handle:
@@ -231,7 +306,7 @@ def scan(
                 skipped += 1
                 continue
             scanned += 1
-            merged.extend(transcript.rows())
+            merged.extend(transcript.rows(seen, root_id))
     return _merge(merged), scanned, skipped
 
 
