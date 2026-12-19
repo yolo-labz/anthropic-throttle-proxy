@@ -143,6 +143,22 @@ def test_restore_ignores_a_missing_file_and_malformed_rows(tmp_path):
     assert history.series()[0].tok_out == 5
 
 
+def test_restore_marks_the_persisted_prefix_boundary(tmp_path):
+    path = tmp_path / "ring.json"
+    for i in range(3):
+        history.record(queued=0, inflight=0, cap=1, now=1000.0 + i * 10)
+    history.persist(path)
+    assert history.restored_through() is None
+
+    history.reset()
+    assert history.restore(path, now=1035.0) == 3
+    assert history.restored_through() == 1020.0
+    history.record(queued=0, inflight=0, cap=1, now=1030.0)
+    assert history.restored_through() == 1020.0
+    history.reset()
+    assert history.restored_through() is None
+
+
 def test_restore_never_merges_into_a_live_ring(tmp_path):
     path = tmp_path / "ring.json"
     history.record(queued=0, inflight=0, cap=1, now=1000.0)

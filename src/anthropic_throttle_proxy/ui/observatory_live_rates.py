@@ -261,17 +261,25 @@ def counter_measurements(
 
 
 def history_series(
-    points: Sequence[Point], *, source_key: str, generation: str | None
+    points: Sequence[Point],
+    *,
+    source_key: str,
+    generation: str | None,
+    restored_through: float | None = None,
 ) -> list[dict]:
     """Adapt at most 360 original closed buckets, using actual previous close times.
 
     The ring is process-global and has no per-point labels or generation. The
     caller must supply one process's unaltered ring and its generation; never
-    combine rings. The first close has no proven start. A span from 10 to under
-    20 seconds permits scheduling jitter; 20 seconds can include a missed
-    close, and shorter spans do not match the sampler's sleep contract. Token
-    sums have no presence bit: report positive accounted counts only, and leave
-    zero/absent token buckets unknown rather than claiming no usage.
+    combine rings. A persisted prefix restored from an earlier generation
+    (``restored_through`` is its newest close) stays visible at its real close
+    times; the first close after it is an explicit restart gap, never an
+    interval computed across the restart. The first close has no proven start.
+    A span from 10 to under 20 seconds permits scheduling jitter; 20 seconds can
+    include a missed close, and shorter spans do not match the sampler's sleep
+    contract. Token sums have no presence bit: report positive accounted counts
+    only, and leave zero/absent token buckets unknown rather than claiming no
+    usage.
     """
     if not source_key or not points:
         return []
@@ -287,14 +295,20 @@ def history_series(
         for field, label, unit in _HISTORY_FIELDS
     ]
     before = latest = None
+    restored = False
     for point in points[-POINTS:]:
         ts = _epoch(point.t)
         if ts is None or (latest is not None and ts <= latest):
             before = None
+            restored = False
             continue
         latest = ts
         elapsed = _seconds(before, ts) if before is not None else None
+        # The interval between a restored close and this generation's first
+        # close spans the restart; no rate may be derived across that hole.
+        restart_gap = restored_through is not None and restored and ts > restored_through
         before = ts
+        restored = restored_through is not None and ts <= restored_through
         counts_ok = (
             type(point.served) is int
             and type(point.errors) is int
@@ -305,6 +319,8 @@ def history_series(
             issue = "Process generation is unknown."
         elif elapsed is None:
             issue = "No preceding ring close; interval is unknown."
+        elif restart_gap:
+            issue = "A process restart gap separates the retained ring closes."
         elif elapsed >= 2 * int(RESOLUTION_S):
             issue = "A sampling gap separates the ring closes."
         elif elapsed < int(RESOLUTION_S):

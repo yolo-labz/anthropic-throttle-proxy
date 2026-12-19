@@ -89,6 +89,7 @@ class ProcessInputs:
     health: dict[str, int | float | str | bool]
     history: tuple[history.Point, ...]
     history_resolution_s: float
+    history_restored_through: float | None = None
 
 
 def _decimal(value: str) -> str | None:
@@ -218,9 +219,17 @@ def collect_process_inputs(*, source_key: str, observed_at: float | None = None)
         raise MetricSnapshotError("excess process samples")
     generation = snapshot["generation"]
     points = ()
+    restored_through = history.restored_through()
     if generation is not None:
         # Preserve actual closed Point.t; no synthetic slots and no inferred token
-        # evidence from a ring's zero accumulator. N06 qualifies the series.
+        # evidence from a ring's zero accumulator. N06 qualifies the series. A
+        # restored prefix from a prior generation keeps its own close times;
+        # only those persisted closes precede this process's start.
         started = float(generation)
-        points = tuple(p for p in history.series()[-history.POINTS :] if started <= p.t <= now)
-    return ProcessInputs(snapshot, health, points, history.RESOLUTION_S)
+        points = tuple(
+            p
+            for p in history.series()[-history.POINTS :]
+            if p.t <= now
+            and (started <= p.t or (restored_through is not None and p.t <= restored_through))
+        )
+    return ProcessInputs(snapshot, health, points, history.RESOLUTION_S, restored_through)

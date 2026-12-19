@@ -39,6 +39,7 @@ __all__ = [
     "level_since",
     "persist",
     "restore",
+    "restored_through",
     "state_path",
 ]
 
@@ -78,6 +79,10 @@ class Point(NamedTuple):
 
 
 _ring: deque[Point] = deque(maxlen=POINTS)
+# Newest bucket loaded by restore() from a previous process generation; None
+# until then (and after reset()). Buckets at or before this stamp are a
+# restored prefix, not closes produced by this process's sampler.
+_restored_through: float | None = None
 # Open bucket — accumulates until the next `record()` closes it.
 _served = 0
 _errors = 0
@@ -229,6 +234,7 @@ def restore(path: Path | None = None, now: float | None = None) -> int:
     Startup only: a process that already closed buckets owns its own ring, and
     merging a file into it could invent an order the sampler never produced.
     """
+    global _restored_through
     target = state_path() if path is None else path
     if target is None or _ring:
         return 0
@@ -243,7 +249,14 @@ def restore(path: Path | None = None, now: float | None = None) -> int:
     kept = [p for row in rows[-POINTS:] if (p := _restored_point(row, now - WINDOW_S, now))]
     kept.sort(key=lambda point: point.t)
     _ring.extend(kept)
+    if kept:
+        _restored_through = kept[-1].t
     return len(kept)
+
+
+def restored_through() -> float | None:
+    """Newest persisted bucket loaded at startup, or None when none was restored."""
+    return _restored_through
 
 
 def level_since(level: str, now: float | None = None, *, track: str = "fleet") -> float:
@@ -270,12 +283,13 @@ def level_since(level: str, now: float | None = None, *, track: str = "fleet") -
 
 def reset() -> None:
     """Drop all history — tests only."""
-    global _served, _errors, _tok_out, _tok_in, _tok_in_fresh
+    global _served, _errors, _tok_out, _tok_in, _tok_in_fresh, _restored_through
     _ring.clear()
     _served = 0
     _errors = 0
     _tok_out = 0
     _tok_in = 0
     _tok_in_fresh = 0
+    _restored_through = None
     _durations.clear()
     _level_at.clear()

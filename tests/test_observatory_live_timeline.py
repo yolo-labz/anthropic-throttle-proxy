@@ -2,10 +2,18 @@ from pathlib import Path
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from prometheus_client import CollectorRegistry, Gauge
 from test_observatory_coherent_cut import _DOM
 
-from anthropic_throttle_proxy.ui import observatory_live_timeline
+from anthropic_throttle_proxy import config, history, metrics
+from anthropic_throttle_proxy.ui import observatory_live_metrics, observatory_live_timeline
+from anthropic_throttle_proxy.ui.observatory_live_projection import (
+    PROCESS_SOURCE,
+    SubscriptionComparisons,
+    assemble_live,
+)
 from anthropic_throttle_proxy.ui.observatory_live_timeline import build_live_timeline
+from anthropic_throttle_proxy.ui.observatory_live_validation import validate_live_envelope
 
 BASE = 1795910340  # 28/11/2026 23:59:00 UTC, fixture only
 
@@ -175,6 +183,67 @@ def test_missing_numeric_scale_never_creates_a_mark_and_has_a_reason():
 def test_invalid_normalized_quantities_and_timestamps_are_not_rendered(bad):
     with pytest.raises(ValueError):
         build_live_timeline((series(bad),))
+
+
+def test_restored_history_stays_visible_but_marks_the_restart_gap(monkeypatch, tmp_path):
+    path = tmp_path / "history-ring.json"
+    restart = BASE + 25
+    prom = CollectorRegistry()
+    Gauge("anthropic_proxy_start_time_seconds", "test", registry=prom).set(restart)
+    monkeypatch.setattr(metrics, "REGISTRY", prom)
+    monkeypatch.setattr(config, "state", {"inflight": 0, "queued": 0})
+    monkeypatch.setattr(config, "QUEUE_MODE", "observe")
+    history.reset()
+    try:
+        for index in range(3):
+            history.observe(200, 0.5)
+            history.record(queued=0, inflight=0, cap=1, now=BASE + index * 10)
+        assert history.persist(path) is True
+        history.reset()  # simulated process exit
+        assert history.restore(path, now=restart) == 3
+        # First closes after the restart: ten seconds after the restored tail,
+        # so elapsed time alone would join them as one continuous series.
+        for offset in (30, 40):
+            history.observe(200, 0.5)
+            history.record(queued=0, inflight=0, cap=1, now=BASE + offset)
+        process = observatory_live_metrics.collect_process_inputs(
+            source_key=PROCESS_SOURCE, observed_at=BASE + 45
+        )
+        envelope = validate_live_envelope(
+            assemble_live(process, None, {}, None, None, SubscriptionComparisons())
+        )
+    finally:
+        history.reset()
+    finished = next(
+        row for row in envelope["history"] if row["label"].startswith("Finalized requests")
+    )
+    points = finished["points"]
+    assert [p["ts"] for p in points] == [BASE, BASE + 10, BASE + 20, BASE + 30, BASE + 40]
+    assert [p["status"] for p in points] == [
+        "unknown",
+        "measured",
+        "measured",
+        "unknown",
+        "measured",
+    ]
+    assert [p["value"] for p in points] == [None, "0.1", "0.1", None, "0.1"]
+    assert "restart" in points[3]["reason"].lower()
+
+    view = build_live_timeline([finished])
+    assert [row.status for row in view.tracks[0].rows] == [
+        "unknown",
+        "measured",
+        "measured",
+        "unknown",
+        "measured",
+    ]
+    doc = _DOM(render(view)).root
+    gaps = by_class(doc, "ob-viz--gap")
+    assert [float(gap.attrs["x1"]) for gap in gaps] == [
+        view.tracks[0].rows[0].x,
+        view.tracks[0].rows[3].x,
+    ]
+    assert "restart" in doc.text().lower()
 
 
 def test_out_of_order_times_or_duplicate_identity_never_merge():
