@@ -2,9 +2,19 @@
 
 import pytest
 
-from anthropic_throttle_proxy.ui.observatory_freshness import classify_freshness
+from anthropic_throttle_proxy.ui.observatory_freshness import VIEW_MAX_AGE_S, classify_freshness
 
 NOW = 1_795_881_600.0
+
+
+def test_explicit_view_targets_are_one_central_table():
+    assert VIEW_MAX_AGE_S == {
+        "gateway-process": 30,
+        "usage-summary": 3900,
+        "oauth-endpoint": 90,
+    }
+    assert "subscription-lanes" not in VIEW_MAX_AGE_S
+    assert "provider-prompt-cache-expiry" not in VIEW_MAX_AGE_S
 
 
 def classify(**changes):

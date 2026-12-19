@@ -92,6 +92,12 @@ def _source_freshness(source: str, entry: object) -> dict[str, Any]:
     detail = entry if isinstance(entry, Mapping) and entry.get("source_key") == source else {}
     kind = _text(detail.get("kind"))
     policy = detail.get("policy")
+    target_s = None
+    if isinstance(policy, Mapping):
+        for key in ("max_age_s", "warn_s", "ttl_s"):
+            target_s = _number(policy.get(key))
+            if target_s is not None:
+                break
     return {
         "source": source,
         "kind": kind,
@@ -101,6 +107,7 @@ def _source_freshness(source: str, entry: object) -> dict[str, Any]:
         "observed_at": _time(detail.get("observed_at")),
         "as_of": _time(detail.get("as_of")),
         "age_s": _number(detail.get("age_s")),
+        "target_s": target_s,
         "policy": tuple(
             (label, value)
             for key, label in _POLICY_LABELS.items()

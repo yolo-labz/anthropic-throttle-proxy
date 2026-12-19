@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from anthropic_throttle_proxy import proxy
 from anthropic_throttle_proxy import usage_summary as us
+from anthropic_throttle_proxy.ui import observatory as ob
 from anthropic_throttle_proxy.ui import routes, usage
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +130,23 @@ def test_view_hidden_when_env_unset() -> None:
 
 def _iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def test_warn_threshold_matches_65_minute_summary_cadence(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv(usage.ENV, str(_write(tmp_path, _doc())))
+    assert usage.STALE_WARN_S == 3900
+    src = us.parse(_doc()).window_end.timestamp()
+    assert usage.view(now=src + 3899)["stale_level"] == "ok"
+    assert usage.view(now=src + 3900)["stale_level"] == "warn"
+
+
+def test_observatory_view_exposes_usage_summary_target(tmp_path, monkeypatch) -> None:
+    doc = _doc()
+    doc["generated_at"] = doc["coverage"]["window_end"] = _iso(time.time())
+    monkeypatch.setenv(usage.ENV, str(_write(tmp_path, doc)))
+    source = us.parse(doc)
+    view = ob.build_view(source, {}, now=source.window_end.timestamp() + 60)
+    assert view["source_target_s"] == 3900
 
 
 def test_view_staleness_runs_from_the_source_time(tmp_path, monkeypatch) -> None:

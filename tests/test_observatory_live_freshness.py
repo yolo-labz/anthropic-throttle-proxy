@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from anthropic_throttle_proxy import usage_summary
+from anthropic_throttle_proxy import lanes, usage_summary
 from anthropic_throttle_proxy.ui.observatory_live_freshness import (
     live_feed_freshness,
     prompt_cache_freshness,
@@ -23,8 +23,8 @@ def summary(written, end):
 @pytest.mark.parametrize(
     ("age", "status", "level"),
     [
-        (3599, "measured", "ok"),
-        (3600, "stale", "warn"),
+        (3899, "measured", "ok"),
+        (3900, "stale", "warn"),
         (86399, "stale", "warn"),
         (86400, "stale", "crit"),
     ],
@@ -35,10 +35,28 @@ def test_summary_age_uses_the_older_clock(age, status, level):
     assert result["observed_at"] is None  # coverage clock is not an event watermark
     assert result["policy"] == {
         "basis": "summary_generation_and_window_end",
-        "warn_s": "3600",
+        "warn_s": "3900",
         "critical_s": "86400",
         "max_clock_skew_s": "60",
     }
+
+
+def test_explicit_source_targets_and_unpolicied_prompt_cache():
+    feed = live_feed_freshness(source_key="gateway-process", observed_at=NOW, now=NOW, max_age_s=30)
+    assert feed["policy"]["max_age_s"] == "30"
+    summary_result = summary_freshness(summary(NOW, NOW), source_key="usage-summary", now=NOW)
+    assert summary_result["policy"]["warn_s"] == "3900"
+    assert oauth(0)["policy"]["ttl_s"] == "90"
+    lane = subscription_freshness(
+        source_key="lane-window",
+        observed_at=NOW,
+        reset_at=None,
+        now=NOW,
+        cache_kind="lane_report",
+        sample_interval_s=900,
+    )
+    assert lane["policy"]["ttl_s"] == str(int(900 * lanes._STALE_INTERVALS))
+    assert prompt_cache_freshness(source_key="provider-prompt-cache-expiry")["policy"] is None
 
 
 @pytest.mark.parametrize(

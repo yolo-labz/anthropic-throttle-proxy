@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
-from .. import accounts, lanes
+from .. import lanes
+from .observatory_freshness import VIEW_MAX_AGE_S
 from .observatory_live_cache import prompt_cache_measurements
 from .observatory_live_freshness import (
     live_feed_freshness,
@@ -26,7 +27,7 @@ from .observatory_live_subscriptions import normalize_lane_windows, normalize_oa
 PROCESS_SOURCE = "gateway-process"
 LANE_SOURCE = "subscription-lanes"
 OAUTH_SOURCE = "oauth-endpoint"
-PROCESS_MAX_AGE_S = 30
+PROCESS_MAX_AGE_S = VIEW_MAX_AGE_S[PROCESS_SOURCE]
 
 
 def _text(value: object) -> str | None:
@@ -76,7 +77,7 @@ def _presentation(row: Mapping, report: Mapping | None) -> dict:
 
 def _age_policy(row: Mapping, report: Mapping | None) -> float | None:
     if row["source_key"] == OAUTH_SOURCE:
-        return accounts.ENDPOINT_TTL_S
+        return VIEW_MAX_AGE_S[OAUTH_SOURCE]
     interval = (report or {}).get("intervalSeconds")
     if type(interval) in (int, float) and 0 < interval <= 86400:
         return interval * lanes._STALE_INTERVALS

@@ -23,6 +23,7 @@ from aiohttp import web
 
 from .. import usage_summary as us
 from . import usage
+from .observatory_freshness import VIEW_MAX_AGE_S
 from .observatory_runtime_inputs import SUMMARY_SELECTION_KEY, SummarySelection
 
 MEASURES = (
@@ -48,8 +49,8 @@ _UNSUPPORTED_SELECTIONS = ("account", "from", "to", "pane", "resolution")
 _LOADED_SHA256 = re.compile(r"[0-9a-f]{64}")
 CLASS_LABELS = dict(usage.COLUMNS)
 FRESHNESS_LABELS = {
-    "ok": "Source within one hour",
-    "warn": "Source older than one hour",
+    "ok": "Source within 65 minutes",
+    "warn": "Source older than 65 minutes",
     "crit": "Source older than one day",
     "invalid-source-time": "Source clock inconsistent",
 }
@@ -234,6 +235,7 @@ def build_view(
         "freshness": level,
         "freshness_label": FRESHNESS_LABELS[level],
         "source_age": usage._ago(age),
+        "source_target_s": VIEW_MAX_AGE_S["usage-summary"],
         "observed_at": _stamp(observed),
         "observed_iso": observed.astimezone(UTC).isoformat(),
         "generated_at": _stamp(summary.generated_at),
