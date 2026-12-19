@@ -5,51 +5,20 @@ Before this change nothing supplied ``quota_history``, so the page always said
 app with a synthetic meter file and an injected clock.
 """
 
-from pathlib import Path
-
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
-from quota_meter_fixture import now_after, rising, row, write
-
-from anthropic_throttle_proxy import config, history
-from anthropic_throttle_proxy.ui import auth, routes, usage
-from anthropic_throttle_proxy.ui import observatory_health_inputs as health
-from anthropic_throttle_proxy.ui import observatory_quota_inputs as quota
-
-_FIXTURE = (
-    Path(__file__).resolve().parents[1] / "specs/380-usage-panel/usage-summary.v1.example.json"
+import quota_meter_fixture as fx
+from quota_meter_fixture import (
+    now_after,
+    rising,
+    row,
+    served_forecast,
+    stable,
+    write,
 )
 
+from anthropic_throttle_proxy.ui import observatory_quota_inputs as quota
 
-@pytest.fixture(autouse=True)
-def _isolated(monkeypatch):
-    monkeypatch.delenv(auth.ENV, raising=False)
-    monkeypatch.delenv(quota.ENV, raising=False)
-    monkeypatch.setenv(usage.ENV, str(_FIXTURE))
-    monkeypatch.setattr(usage, "_cache", {"key": None, "result": (None, None)})
-    monkeypatch.setattr(health, "_samples", lambda now: [])
-    monkeypatch.setattr(history, "series", lambda: [])
-    monkeypatch.setattr(config, "bearer_limiters", {})
-
-
-def stable(bearer):
-    return {"kind": "stable", "namespace": "meter-accounts", "account_key": bearer}
-
-
-async def served_forecast(path, *, now, account=quota.source_local_account):
-    app = web.Application()
-    health.attach_process_health(app, clock=lambda: now)
-    quota.attach_quota_history(app, clock=lambda: now, path=path, account=account)
-    routes.attach_ui(app)
-    app.on_startup.clear()
-    app.on_cleanup.clear()
-    async with TestClient(TestServer(app)) as client:
-        response = await client.get("/ui/observatory")
-        assert response.status == 200
-        page = await response.text()
-    section = page.split("<h2>Quota exhaustion forecast</h2>", 1)[1]
-    return section.split("</section>", 1)[0]
+isolated = fx.isolated  # autouse fixture shared with the account tests
 
 
 async def test_admitted_stable_series_shows_an_estimate(tmp_path):

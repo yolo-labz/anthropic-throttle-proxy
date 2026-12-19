@@ -18,10 +18,14 @@ series is therefore the newest real row plus the LAST real row of each strictly
 lower utilization level before it. Every kept row is an actual logged row. A run
 with a single level keeps its oldest, middle and newest rows (flat series).
 
-Account scope is ``source_local`` (producer scope = recorder revision, native key
-= the opaque bearer hash). The projector never promotes it, so the page shows
-"account scope unbound" for an otherwise valid series until an admitted stable
-account mapping is injected through ``attach_quota_history(account=...)``.
+Account scope. The series' bearer id is looked up NOW in the gateway's own account
+registry (``accounts.bearer_labels``: configured ``THROTTLE_ACCOUNT_CRED_PATHS``
+labels, only for an id claimed by exactly one label). A single label gives a
+``stable`` scope (fixed namespace, the operator alias as key); anything else
+(no label, two labels, empty registry as on the central tier, a lookup that
+raises) stays ``source_local``, which the projector never promotes, so the page
+says "account scope unbound". The run already ends at another bearer, so the one
+bearer id holds for every kept row.
 """
 
 from __future__ import annotations
@@ -32,13 +36,15 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from .. import meter_recorder
+from .. import accounts, meter_recorder
+from ..metrics import M_OBSERVATORY_PROVIDER_ERRORS
 from .observatory_evidence import Coverage, Evidence, Generation, Scope, SourceRef, Window
 from .observatory_forecast import (
     ForecastPolicy,
@@ -61,6 +67,8 @@ MEASURE = "subscription_7d_used"
 UNIT = "percent"
 _METER_KEY = ("quota-meter", MEASURE, "7d")
 _DIGEST = "sha256"
+NAMESPACE = "throttler-gateway-accounts"
+_ALIAS = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,95}")
 
 # Contradicted evidence is rejected; merely insufficient evidence is unknown.
 _REJECTED = frozenset(
@@ -95,6 +103,28 @@ def source_local_account(bearer: str) -> Mapping[str, str]:
     }
 
 
+def registry_label(bearer: str) -> str | None:
+    """The configured label of a bearer id, or None (unmapped, ambiguous, empty registry)."""
+    return accounts.bearer_labels().get(bearer)
+
+
+def registry_account(label_of: Callable[[str], str | None] = registry_label) -> AccountMapper:
+    """Stable scope for a bearer id with exactly one configured label, else source_local."""
+
+    def account(bearer: str) -> Mapping[str, str]:
+        try:
+            label = label_of(bearer)
+        except Exception:  # an unreadable registry is unbound, never a page error
+            log.exception("quota history account lookup failed")
+            M_OBSERVATORY_PROVIDER_ERRORS.labels(provider="quota_account").inc()
+            return source_local_account(bearer)
+        if isinstance(label, str) and _ALIAS.fullmatch(label):
+            return {"kind": "stable", "namespace": NAMESPACE, "account_key": label}
+        return source_local_account(bearer)
+
+    return account
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _Row:
     line: bytes
@@ -115,6 +145,8 @@ class _Withheld:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class _Admitted:
+    bearer: str
+    account: Mapping[str, str]
     history: QuotaHistoryResult
     freshness: FreshnessInput
     policy: ForecastPolicy
@@ -269,6 +301,23 @@ def _analyze(rows: list[_Row], account: AccountMapper) -> _Admitted | _Withheld:
     return _admit(run, kept, horizon, account(newest.bearer))
 
 
+def attestation_fields(
+    run: list[_Row], kept: list[_Row], account: Mapping[str, str]
+) -> dict[str, Any]:
+    """What the continuity proof digests: bounds, times and the account binding only."""
+    return {
+        "max_gap_s": MAX_GAP_S,
+        "lookback_s": LOOKBACK_S,
+        "bearer_sha256": _digest(kept[-1].bearer.encode()),
+        "reset_7d": kept[-1].reset,
+        "run": [run[0].sampled_at, run[-1].sampled_at, len(run)],
+        "kept": [row.sampled_at for row in kept],
+        "account": {
+            key: account[key] for key in ("kind", "namespace", "account_key") if key in account
+        },
+    }
+
+
 def _admit(
     run: list[_Row], kept: list[_Row], horizon: float, account: Mapping[str, str]
 ) -> _Admitted | _Withheld:
@@ -280,16 +329,7 @@ def _admit(
         _digest(meter_recorder.PRODUCER_REVISION.encode()),
     )
     attestation = json.dumps(
-        {
-            "max_gap_s": MAX_GAP_S,
-            "lookback_s": LOOKBACK_S,
-            "bearer_sha256": _digest(newest.bearer.encode()),
-            "reset_7d": newest.reset,
-            "run": [run[0].sampled_at, run[-1].sampled_at, len(run)],
-            "kept": [row.sampled_at for row in kept],
-        },
-        sort_keys=True,
-        separators=(",", ":"),
+        attestation_fields(run, kept, account), sort_keys=True, separators=(",", ":")
     )
     scope = (
         Scope(POPULATION, (("account", account["account_key"]),), account["namespace"])
@@ -328,6 +368,8 @@ def _admit(
     )
     longest = max((b - a).total_seconds() for a, b in zip(times, times[1:], strict=False))
     return _Admitted(
+        bearer=newest.bearer,
+        account=dict(account),
         history={"status": "observed", "value": samples, "evidence": evidence, "reason": None},
         freshness={
             "observed_at": times[-1].timestamp(),
@@ -361,11 +403,11 @@ class QuotaHistoryProvider:
         *,
         clock: Callable[[], float] = time.time,
         path: Path | None = None,
-        account: AccountMapper = source_local_account,
+        account: AccountMapper | None = None,
     ) -> None:
         self._clock = clock
         self._path = path
-        self._account = account
+        self._account = registry_account() if account is None else account
         self._key: object = object()
         self._analysis: _Admitted | _Withheld | None = None
 
@@ -388,10 +430,13 @@ class QuotaHistoryProvider:
         if path is None:
             return _withheld_history(_Withheld("missing", "meter_log_disabled")), None, None
         key = self._stat_key(path)
-        if key != self._key or self._analysis is None:
-            self._analysis = _analyze(_load(path), self._account)
-            self._key = key
         found = self._analysis
+        # The registry is read NOW: a rotated or removed credential drops the binding
+        # even when the meter file has not changed.
+        bound = isinstance(found, _Admitted) and dict(self._account(found.bearer)) == found.account
+        if key != self._key or found is None or not (bound or isinstance(found, _Withheld)):
+            found = self._analysis = _analyze(_load(path), self._account)
+            self._key = key
         if isinstance(found, _Withheld):
             return _withheld_history(found), None, None
         now = self._clock()
@@ -412,6 +457,7 @@ def make_quota_resolver(
             history, freshness, policy = provider.read()
         except Exception:  # the page must never fail because of this provider
             log.exception("quota history provider failed")
+            M_OBSERVATORY_PROVIDER_ERRORS.labels(provider="quota_history").inc()
             history = _withheld_history(_Withheld("rejected", "quota_provider_error"))
             freshness = policy = None
         return dataclasses.replace(
@@ -429,7 +475,7 @@ def attach_quota_history(
     *,
     clock: Callable[[], float] = time.time,
     path: Path | None = None,
-    account: AccountMapper = source_local_account,
+    account: AccountMapper | None = None,
 ) -> None:
     """Wrap the registered resolver. Call after ``attach_process_health`` and before ``attach_ui``.
 
@@ -449,5 +495,6 @@ __all__ = [
     "attach_quota_history",
     "enabled",
     "make_quota_resolver",
+    "registry_account",
     "source_local_account",
 ]
