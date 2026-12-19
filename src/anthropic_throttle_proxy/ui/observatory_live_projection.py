@@ -192,7 +192,10 @@ def assemble_live(process, report, oauth, summary, previous, comparisons) -> dic
         "latency": normalize_live_latency(snapshot, previous=continuous),
         "health": [row for row in health if row["key"] not in {"inflight", "queued"}],
         "history": history_series(
-            process.history, source_key=PROCESS_SOURCE, generation=snapshot["generation"]
+            process.history,
+            source_key=PROCESS_SOURCE,
+            generation=snapshot["generation"],
+            restored_through=process.history_restored_through,
         ),
         "freshness": freshness,
     }
