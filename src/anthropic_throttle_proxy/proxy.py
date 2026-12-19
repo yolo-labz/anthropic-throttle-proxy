@@ -9536,6 +9536,11 @@ def main() -> None:
     # THRVIZ-019: bind this process's own six health readings. attach_ui reads
     # the key when it wires the renderer, so it must be set first.
     attach_process_health(app)
+    # THRVIZ-016: durable latency windows. Wraps the resolver set above, so it
+    # must sit between attach_process_health and attach_ui; off = no change.
+    from .ui.observatory_latency_inputs import attach_latency_windows
+
+    attach_latency_windows(app)
     attach_ui(app)
     from .ui.usage import attach_usage
 
