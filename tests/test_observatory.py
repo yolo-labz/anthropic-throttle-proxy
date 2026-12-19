@@ -54,6 +54,11 @@ def models(view: dict) -> list[dict]:
     return [m for provider in view["providers"] for m in provider["models"]]
 
 
+def test_source_strip_shows_usage_summary_target_beside_age():
+    text = rendered(projected())
+    assert "Target: 3900 s" in text
+
+
 def test_one_source_row_set_drives_totals_geometry_and_exact_table():
     view = projected({"provider": "anthropic", "role": "turn"})
     expected = [r for r in summary().rows if r.provider == "anthropic" and r.role == "turn"]
@@ -144,7 +149,7 @@ def test_single_known_class_has_own_unit_and_no_implied_quota():
     assert "requests per second" not in html and "remaining capacity" not in html
 
 
-@pytest.mark.parametrize("age,level", [(60, "ok"), (3600, "warn"), (86400, "crit")])
+@pytest.mark.parametrize("age,level", [(60, "ok"), (3899, "ok"), (3900, "warn"), (86400, "crit")])
 def test_freshness_uses_earlier_source_time(age, level):
     doc = document()
     doc["generated_at"] = doc["coverage"]["window_end"]

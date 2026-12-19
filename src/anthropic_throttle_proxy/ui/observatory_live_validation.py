@@ -10,6 +10,7 @@ from hashlib import sha256
 
 from .. import accounts
 from . import usage
+from .observatory_freshness import VIEW_MAX_AGE_S
 from .observatory_live_contract import (
     _array,
     _epoch,
@@ -129,14 +130,18 @@ def _live_freshness(row: dict, now: int | float, path: str) -> None:
     ttl = _decimal(policy["max_age_s"], path)
     if policy["basis"] != "explicit_observation_max_age" or ttl == 0:
         _fail(path, "invalid live-feed freshness policy")
+    target = VIEW_MAX_AGE_S.get(row["source_key"])
+    if target is not None and ttl != Decimal(str(target)):
+        _fail(path, "live-feed policy differs from the view target")
     if row["status"] == "measured" and (age is None or ttl is None or age >= ttl):
         _fail(path, "fresh observation does not satisfy its age policy")
 
 
 def _summary_freshness(row: dict, now: int | float, path: str) -> None:
+    warn_s = VIEW_MAX_AGE_S["usage-summary"]
     expected = {
         "basis": "summary_generation_and_window_end",
-        "warn_s": str(usage.STALE_WARN_S),
+        "warn_s": str(warn_s),
         "critical_s": str(usage.STALE_CRIT_S),
         "max_clock_skew_s": str(usage.SKEW_S),
     }
@@ -159,9 +164,7 @@ def _summary_freshness(row: dict, now: int | float, path: str) -> None:
     if row["status"] in {"measured", "stale"}:
         if age is None:
             _fail(path, "usable summary has no coverage age")
-        level = (
-            "crit" if age >= usage.STALE_CRIT_S else ("warn" if age >= usage.STALE_WARN_S else "ok")
-        )
+        level = "crit" if age >= usage.STALE_CRIT_S else ("warn" if age >= warn_s else "ok")
         if row["level"] != level or (row["status"] == "measured") != (level == "ok"):
             _fail(path, "summary state differs from its declared threshold")
     elif row["status"] not in {"error", "unavailable"} or as_of is not None or age is not None:
@@ -175,7 +178,7 @@ def _subscription_policy(row: dict, age: Decimal | None, path: str):
     basis = policy["basis"]
     if basis == "oauth_endpoint":
         if (ttl, retention, policy["stale_if"]) != (
-            Decimal(str(accounts.ENDPOINT_TTL_S)),
+            Decimal(str(VIEW_MAX_AGE_S["oauth-endpoint"])),
             Decimal(str(accounts.ENDPOINT_STALE_MAX_S)),
             "age >= ttl",
         ):

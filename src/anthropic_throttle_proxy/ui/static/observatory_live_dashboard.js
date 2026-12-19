@@ -226,6 +226,13 @@ function freshnessEntries(root, payload) {
         doc.createTextNode(suffix));
       value.append(line);
     }
+    const target = detail?.policy?.max_age_s ?? detail?.policy?.warn_s ?? detail?.policy?.ttl_s;
+    if (target != null) {
+      const line = element(doc, 'small', 'Target: ');
+      line.append(element(doc, 'span', '', {'data-observatory-freshness-target': ''}),
+        doc.createTextNode(' s'));
+      value.append(line);
+    }
     for (const [field, label] of Object.entries(policies)) {
       if (detail?.policy?.[field] != null) value.append(element(doc, 'small', label + ': ' + detail.policy[field] + ' s'));
     }
@@ -246,6 +253,9 @@ function freshness(root, payload) {
     text(panel.querySelector('[data-observatory-freshness-reason]'), detail?.reason ?? '');
     text(panel.querySelector('[data-observatory-freshness-age]'), detail?.age_s ?? 'Unavailable');
     text(panel.querySelector('[data-observatory-freshness-observed]'), clock(detail?.as_of ?? detail?.observed_at));
+    const target = detail?.policy?.max_age_s ?? detail?.policy?.warn_s ?? detail?.policy?.ttl_s;
+    const targetNode = panel.querySelector('[data-observatory-freshness-target]');
+    if (targetNode && target != null) text(targetNode, target);
   }
 }
 

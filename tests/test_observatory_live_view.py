@@ -1,12 +1,20 @@
 """Render only already-normalized, synthetic live v1 observations."""
 
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined
 from markupsafe import Markup
 
+from anthropic_throttle_proxy import usage_summary
+from anthropic_throttle_proxy.ui.observatory_live_freshness import (
+    live_feed_freshness,
+    prompt_cache_freshness,
+    subscription_freshness,
+    summary_freshness,
+)
 from anthropic_throttle_proxy.ui.observatory_live_view import build_live_panel
 
 NOW = 1_790_000_000
@@ -174,7 +182,7 @@ def test_stale_source_clock_does_not_invent_provider_cache_expiry_or_mask_tokens
         "age_s": "5000",
         "status": "stale",
         "reason": "Summary is older than policy.",
-        "policy": {"warn_s": "3600", "critical_s": "86400"},
+        "policy": {"warn_s": "3900", "critical_s": "86400"},
     }
     not_expiry = {
         "kind": "prompt_cache_accounting",
@@ -186,8 +194,39 @@ def test_stale_source_clock_does_not_invent_provider_cache_expiry_or_mask_tokens
     text = words(html)
     assert "Cache read 471 tokens Measured" in text
     assert "Usage summary · summary Stale" in text
-    assert "Source age: 5000 s at snapshot Warning threshold: 3600 s" in text
+    assert "Source age: 5000 s at snapshot Target: 3900 s Warning threshold: 3900 s" in text
     assert "Provider prompt-cache expiry · process Unavailable" in text
+
+
+def test_source_freshness_renders_explicit_target_next_to_source_age():
+    clock = datetime.fromtimestamp(NOW, UTC)
+    summary = usage_summary.Summary(clock, clock, clock, 1, 0)
+    html = render(
+        envelope(
+            freshness={
+                "gateway-process": live_feed_freshness(
+                    source_key="gateway-process", observed_at=NOW, now=NOW, max_age_s=30
+                ),
+                "usage-summary": summary_freshness(summary, source_key="usage-summary", now=NOW),
+                "oauth-endpoint:account:5h": subscription_freshness(
+                    source_key="oauth-endpoint:account:5h",
+                    observed_at=NOW,
+                    reset_at=NOW + 60,
+                    now=NOW,
+                    cache_kind="oauth_endpoint",
+                ),
+                "provider-prompt-cache-expiry": prompt_cache_freshness(
+                    source_key="provider-prompt-cache-expiry"
+                ),
+            }
+        )
+    )
+    text = words(html)
+    assert "Source age: 0 s at snapshot Target: 30 s" in text
+    assert "Source age: 0 s at snapshot Target: 3900 s" in text
+    assert "Source age: 0 s at snapshot Target: 90 s" in text
+    assert "Provider prompt-cache expiry · provider-prompt-cache-expiry Unavailable" in text
+    assert text.count("Target:") == 3
 
 
 def test_live_feed_can_mark_its_current_readings_stale_but_cannot_restore_missing_rows():

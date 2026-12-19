@@ -109,6 +109,7 @@
           <span data-observatory-freshness-status>{{ source.status | capitalize }}</span> · <span data-observatory-freshness-reason>{{ source.reason or '' }}</span>
           <small>Source as of <span data-observatory-freshness-observed>{{ source.as_of.label if source.as_of else source.observed_at.label if source.observed_at else 'Not supplied' }}</span></small>
           {% if source.age_s is not none %}<small>Source age: <span data-observatory-freshness-age>{{ source.age_s }}</span> s at snapshot</small>{% endif %}
+          {% if source.target_s is not none %}<small>Target: <span data-observatory-freshness-target>{{ source.target_s }}</span> s</small>{% endif %}
           {% for label, value in source.policy %}<small>{{ label }}: {{ value }} s</small>{% endfor %}
         </dd></div>
         {% endfor %}

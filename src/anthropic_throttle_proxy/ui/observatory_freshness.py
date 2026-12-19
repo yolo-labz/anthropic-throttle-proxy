@@ -13,6 +13,14 @@ import math
 from dataclasses import dataclass, replace
 from typing import Literal
 
+# Explicit view targets for the static Observatory source rows. Lane reports keep
+# their document-derived target and prompt-cache accounting has no policy.
+VIEW_MAX_AGE_S: dict[str, int] = {
+    "gateway-process": 30,
+    "usage-summary": 3900,
+    "oauth-endpoint": 90,
+}
+
 
 @dataclass(frozen=True, slots=True)
 class Freshness:

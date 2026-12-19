@@ -22,9 +22,11 @@ import aiohttp_jinja2
 from aiohttp import web
 
 from .. import usage_summary as _us
+from .observatory_freshness import VIEW_MAX_AGE_S
 
 ENV = "THROTTLE_USAGE_SUMMARY_PATH"
-STALE_WARN_S = 3600
+# Hourly producer timer with AccuracySec=5min: 65 min is its publication window.
+STALE_WARN_S = VIEW_MAX_AGE_S["usage-summary"]
 STALE_CRIT_S = 86400
 SKEW_S = 60  # tolerated clock skew between producer, source and this host
 _BRT = timezone(timedelta(hours=-3))  # Brazil has had no DST since 2019.

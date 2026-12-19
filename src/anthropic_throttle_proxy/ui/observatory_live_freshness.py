@@ -14,6 +14,7 @@ from typing import Literal
 from .. import accounts, lanes
 from ..usage_summary import Summary
 from . import usage
+from .observatory_freshness import VIEW_MAX_AGE_S
 
 LiveStatus = Literal["measured", "unknown", "stale", "error", "unavailable", "held"]
 CacheKind = Literal["oauth_endpoint", "lane_report"]
@@ -87,7 +88,8 @@ def live_feed_freshness(
 ) -> dict:
     """Use the process sample's own clock and an explicitly bound age limit."""
     observed, age = _reading(observed_at, _seconds(now))
-    ttl = _seconds(max_age_s) or None
+    target = max_age_s if max_age_s is not None else VIEW_MAX_AGE_S.get(source_key)
+    ttl = _seconds(target) or None
     status, reason = _status(source_status, age, ttl)
     return {
         "kind": "live_feed",
@@ -113,7 +115,7 @@ def summary_freshness(summary: Summary | None, *, source_key: str, now: float) -
         "level": None,
         "policy": {
             "basis": "summary_generation_and_window_end",
-            "warn_s": _decimal(usage.STALE_WARN_S),
+            "warn_s": _decimal(VIEW_MAX_AGE_S["usage-summary"]),
             "critical_s": _decimal(usage.STALE_CRIT_S),
             "max_clock_skew_s": _decimal(usage.SKEW_S),
         },
@@ -167,7 +169,7 @@ def subscription_freshness(
 
     ttl = retention = None
     if cache_kind == "oauth_endpoint":
-        ttl, retention = accounts.ENDPOINT_TTL_S, accounts.ENDPOINT_STALE_MAX_S
+        ttl, retention = VIEW_MAX_AGE_S["oauth-endpoint"], accounts.ENDPOINT_STALE_MAX_S
     elif cache_kind == "lane_report":
         interval = _seconds(sample_interval_s)
         if interval:
