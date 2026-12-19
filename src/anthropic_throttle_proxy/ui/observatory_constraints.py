@@ -28,6 +28,7 @@ class ConstraintSource(StrEnum):
     API_SPEND_RECEIPT = "API spend-limit receipt"
     LOCAL_CONCURRENCY = "local proxy concurrency observation"
     LOCAL_PACING = "local proxy pacing observation"
+    SUBSCRIPTION_WINDOW = "provider-reported subscription window observation"
     UNAVAILABLE = "no admitted source"
 
 
@@ -303,6 +304,68 @@ def _local_concurrency_rows(snapshot: Mapping, now: float) -> list[ConstraintObs
     ]
 
 
+def _valid_subscription_util(value: object) -> bool:
+    if type(value) is int:
+        return 0 <= value <= 1
+    return type(value) is float and math.isfinite(value) and 0 <= value <= 1
+
+
+def _subscription_rows(snapshot: Mapping, now: float) -> list[ConstraintObservation]:
+    raw = snapshot.get("subscription_window")
+    if raw is None:
+        return []
+    entries = raw if isinstance(raw, list) else [raw]
+    return [_subscription_row(entry, snapshot, now) for entry in entries]
+
+
+def _subscription_row(entry_raw: object, snapshot: Mapping, now: float) -> ConstraintObservation:
+    entry = _object(entry_raw)
+    observed_at, observed = _utc_clock(entry.get("observed_at"))
+    reset_at, reset = _utc_clock(entry.get("reset_at"))
+    label = _local_scope(entry.get("label"))
+    util = entry.get("util_7d")
+    verdict = _local_clock_state(
+        observed,
+        now,
+        snapshot.get("local_max_age_s"),
+        "Subscription window observation exceeds its maximum observation age",
+    )
+    if verdict is None and entry.get("stale") is True:
+        verdict = ConstraintState.STALE, "Subscription window observation is marked stale"
+    if verdict is None and reset is not None and reset <= now:
+        verdict = ConstraintState.STALE, "Subscription window reset has passed"
+    if verdict is None and reset is None:
+        verdict = ConstraintState.UNKNOWN, "Subscription window reset is missing or invalid"
+    if verdict is None and entry.get("window") != "7d":
+        verdict = ConstraintState.UNKNOWN, "Subscription window is not the observed 7d window"
+    if verdict is None and label is None:
+        verdict = ConstraintState.UNKNOWN, "Subscription account label is missing or invalid"
+    if verdict is None and not _valid_subscription_util(util):
+        verdict = (
+            ConstraintState.UNKNOWN,
+            "Subscription utilization is not a provider-reported 0..1 value",
+        )
+    state, reason = verdict or (
+        ConstraintState.CURRENT,
+        "Provider-reported 7d subscription utilization; not a local limit or spend",
+    )
+    current = state == ConstraintState.CURRENT
+    return ConstraintObservation(
+        ConstraintKind.SUBSCRIPTION_WINDOW,
+        ConstraintSource.SUBSCRIPTION_WINDOW,
+        state,
+        reason,
+        scope=f"Subscription window: {label}" if label else None,
+        dimension="7d utilization",
+        unit="fraction of provider-reported 7d window",
+        denominator=1.0 if current else None,
+        remaining=None,
+        used=util if current else None,
+        reset_at=reset_at,
+        observed_at=observed_at,
+    )
+
+
 def _local_pacing_rows(snapshot: Mapping, now: float) -> list[ConstraintObservation]:
     raw = snapshot.get("local_pacing")
     if raw is None:
@@ -356,6 +419,7 @@ def project_api_constraints(
             + _spend_rows(snap, now)
             + _local_concurrency_rows(snap, now)
             + _local_pacing_rows(snap, now)
+            + _subscription_rows(snap, now)
         )
     present = {row.kind for row in rows}
     return tuple(rows) + tuple(

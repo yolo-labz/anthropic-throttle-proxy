@@ -447,6 +447,28 @@ def _local_pacing_doc(value: object) -> dict[str, Any] | None:
     return {field: value.get(field) for field in fields}
 
 
+_SUBSCRIPTION_FIELDS: Final[tuple[str, ...]] = (
+    "label",
+    "window",
+    "util_7d",
+    "reset_at",
+    "observed_at",
+    "stale",
+)
+
+
+def _subscription_window_docs(value: object) -> list[dict[str, Any]] | None:
+    if value is None:
+        return None
+    entries = value if isinstance(value, list) else [value]
+    return [
+        {field: entry.get(field) for field in _SUBSCRIPTION_FIELDS}
+        if isinstance(entry, Mapping)
+        else dict.fromkeys(_SUBSCRIPTION_FIELDS)
+        for entry in entries
+    ]
+
+
 def snapshot(
     *,
     credits: tuple[str, dict[str, Any]],
@@ -457,6 +479,7 @@ def snapshot(
     rate_max_age_s: int = DEFAULT_RATE_MAX_AGE_S,
     local_concurrency: Mapping[str, Any] | None = None,
     local_pacing: Mapping[str, Any] | None = None,
+    subscription_window: list[Mapping[str, Any]] | None = None,
     local_max_age_s: int = DEFAULT_LOCAL_MAX_AGE_S,
     gate: str = "none",
 ) -> dict[str, Any]:
@@ -473,6 +496,7 @@ def snapshot(
         ],
         "local_concurrency": _local_concurrency_doc(local_concurrency),
         "local_pacing": _local_pacing_doc(local_pacing),
+        "subscription_window": _subscription_window_docs(subscription_window),
         "local_max_age_s": local_max_age_s,
         "subscription": _link_meter(),
         "ratelimit_max_age_s": rate_max_age_s,
@@ -546,6 +570,49 @@ def _limiter_local_inputs(now: float) -> dict[str, Any]:
     }
 
 
+def _subscription_window_inputs(now: float) -> dict[str, Any]:
+    """Provider 7d window per configured account, from the in-process admission view.
+
+    Reuses ``proxy._weekly_pacing_view`` (``__throttle/admission``'s ``weekly_pacing``),
+    which already carries each account's unified ``util_7d``/``reset_7d`` with its
+    ``observed_at`` stamp: no second credential or meter-file read here. ``now`` is
+    accepted for the ``_live_inputs`` call shape; the view stamps its own clock.
+    """
+    del now
+    from . import proxy
+
+    try:
+        view = proxy._weekly_pacing_view()
+    except Exception:  # unreadable meter state is not an observation
+        return {}
+    accounts = view.get("accounts") if isinstance(view, Mapping) else None
+    if not isinstance(accounts, list):
+        return {}
+    entries: list[dict[str, Any]] = []
+    for acct in accounts:
+        if not isinstance(acct, Mapping):
+            entries.append(dict.fromkeys(_SUBSCRIPTION_FIELDS))
+            continue
+        reset = acct.get("reset_7d")
+        reset_at: object = reset
+        if isinstance(reset, (int, float)) and not isinstance(reset, bool) and math.isfinite(reset):
+            try:
+                reset_at = _iso(reset)
+            except (OverflowError, OSError, ValueError):
+                reset_at = reset
+        entries.append(
+            {
+                "label": acct.get("label"),
+                "window": "7d",
+                "util_7d": acct.get("util_7d"),
+                "reset_at": reset_at,
+                "observed_at": acct.get("observed_at"),
+                "stale": acct.get("stale"),
+            }
+        )
+    return {"subscription_window": entries}
+
+
 def _live_inputs() -> dict[str, Any]:
     from . import config, proxy
 
@@ -557,6 +624,7 @@ def _live_inputs() -> dict[str, Any]:
         "candidate_bid": cache[2] if isinstance(cache, tuple) and len(cache) > 2 else None,
         "api_label": config.API_KEY_LABEL,
         **_limiter_local_inputs(observed),
+        **_subscription_window_inputs(observed),
     }
 
 
