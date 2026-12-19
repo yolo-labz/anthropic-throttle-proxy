@@ -449,14 +449,20 @@ def _normalize(
 
 
 def _age_s(generated: Any, now: float) -> float | None:
-    """Seconds since the report was written; None when unparseable."""
+    """Seconds since the report was written; None when unparseable.
+
+    Accepts RFC 3339 timestamps with optional fractional seconds and ``Z`` or
+    a numeric offset; a timestamp without a timezone is untrusted and rejected.
+    """
     if not isinstance(generated, str):
         return None
     try:
-        written = datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        written = datetime.fromisoformat(generated)
     except ValueError:
         return None
-    return now - written.timestamp()
+    if written.tzinfo is None:
+        return None
+    return now - written.astimezone(UTC).timestamp()
 
 
 EMPTY: dict[str, Any] = {

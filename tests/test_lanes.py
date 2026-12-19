@@ -369,6 +369,63 @@ def test_row_clock_cannot_borrow_fresh_report_clock(
     )
 
 
+_SAMPLED_AT_NOW = datetime(2026, 12, 19, 4, 48, 40, 695927, tzinfo=UTC).timestamp()
+
+
+def _sampled_lane_report(sampled_at: str) -> dict:
+    return {
+        "schema": 1,
+        "generatedAt": "2026-12-19T04:48:40Z",
+        "intervalSeconds": 900,
+        "lanes": [
+            {
+                "id": "codex:a",
+                "kind": "codex",
+                "status": "exhausted",
+                "sampledAt": sampled_at,
+                "meters": [
+                    {"limitId": "codex", "usedPercent": 100, "resetsAt": _SAMPLED_AT_NOW + 3600}
+                ],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "sampled_at",
+    [
+        "2026-12-19T04:47:40.695927+00:00",
+        "2026-12-19T01:47:40.695927-03:00",
+    ],
+)
+def test_rfc3339_sampled_at_keeps_an_exhausted_lane(tmp_path, monkeypatch, sampled_at):
+    """A live fractional-offset sampledAt is a real clock, not a missing one.
+
+    Measured 19/12/2026: /run/user/1000/throttle-lanes.json carried
+    `sampledAt: 2026-12-19T04:47:40.695927+00:00`; the old strptime-only parser
+    returned None and demoted an exhausted lane to `unknown` with a timestamp
+    error.
+    """
+    path = tmp_path / "throttle-lanes.json"
+    path.write_text(json.dumps(_sampled_lane_report(sampled_at)))
+    monkeypatch.setenv("THROTTLE_LANES_FILE", str(path))
+    lane = lanes.view(_SAMPLED_AT_NOW)["lanes"][0]
+    assert lane["status"] == "exhausted"
+    assert lane["sample_age_s"] == pytest.approx(60.0, abs=1.0)
+    assert "observation timestamp" not in lane["reason"]
+
+
+@pytest.mark.parametrize("sampled_at", ["invalid", "2026-12-19T04:47:40.695927"])
+def test_unparseable_or_naive_sampled_at_degrades_to_unknown(tmp_path, monkeypatch, sampled_at):
+    path = tmp_path / "throttle-lanes.json"
+    path.write_text(json.dumps(_sampled_lane_report(sampled_at)))
+    monkeypatch.setenv("THROTTLE_LANES_FILE", str(path))
+    lane = lanes.view(_SAMPLED_AT_NOW)["lanes"][0]
+    assert lane["status"] == "unknown"
+    assert "observation timestamp missing, invalid or in the future" in lane["reason"]
+    assert lane["sample_age_s"] is None
+
+
 def test_expired_explicit_exhaustion_is_not_current_quota(tmp_path, monkeypatch):
     payload = _codex_lane(100)
     payload["lanes"][0]["status"] = "exhausted"
