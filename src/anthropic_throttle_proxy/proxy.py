@@ -9536,6 +9536,9 @@ def main() -> None:
     # THRVIZ-019: bind this process's own six health readings. attach_ui reads
     # the key when it wires the renderer, so it must be set first.
     attach_process_health(app)
+    from .ui.observatory_quota_inputs import attach_quota_history
+
+    attach_quota_history(app)  # THRVIZ-033: admitted 7d quota history; THROTTLE_QUOTA_HISTORY=off
     attach_ui(app)
     from .ui.usage import attach_usage
 
