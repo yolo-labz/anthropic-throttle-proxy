@@ -135,6 +135,20 @@ def _isolate_parked_sibling_verdicts():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_history_ring():
+    """The history ring and its restore boundary are process state.
+
+    App startup in one test (``history.restore``) leaves ``_restored_through`` set;
+    a later test then keeps points at or before that stamp as a "restored prefix".
+    """
+    from anthropic_throttle_proxy import history
+
+    history.reset()
+    yield
+    history.reset()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_retained_observatory_generations():
     """Retained Observatory generations are process state; no test inherits pins."""
     from anthropic_throttle_proxy.ui import observatory
