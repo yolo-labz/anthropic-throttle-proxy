@@ -75,6 +75,12 @@ M_REQUESTS = Counter(
     ["method", "status", "model"],
     registry=REGISTRY,
 )
+M_OBSERVATORY_PROVIDER_ERRORS = Counter(
+    "anthropic_observatory_provider_errors_total",
+    "Observatory input providers that raised and were contained; the page failed closed.",
+    ["provider"],
+    registry=REGISTRY,
+)
 M_PROSPECTIVE_REFUSALS = Counter(
     "anthropic_prospective_refusals_total",
     "Strict local admission refusals, separate from provider pushback.",

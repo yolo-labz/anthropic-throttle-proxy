@@ -9541,6 +9541,9 @@ def main() -> None:
     from .ui.observatory_latency_inputs import attach_latency_windows
 
     attach_latency_windows(app)
+    from .ui.observatory_quota_inputs import attach_quota_history
+
+    attach_quota_history(app)  # THRVIZ-033: admitted 7d quota history; THROTTLE_QUOTA_HISTORY=off
     attach_ui(app)
     from .ui.usage import attach_usage
 
