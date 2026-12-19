@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import NotRequired, TypedDict
 
@@ -83,13 +83,14 @@ def _epoch(value: object) -> float | None:
 
 
 def _report_time(value: object) -> float | None:
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not value:
         return None
     try:
-        return _epoch(
-            datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
-        )
-    except (ValueError, OverflowError):
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            return None
+        return _epoch(stamp.timestamp())
+    except (ValueError, OverflowError, OSError):
         return None
 
 

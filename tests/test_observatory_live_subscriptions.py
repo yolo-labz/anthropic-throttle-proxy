@@ -9,6 +9,9 @@ from anthropic_throttle_proxy.ui.observatory_live_subscriptions import (
 )
 
 NOW = 1_800_000_000
+SAMPLED_AT = "2026-12-19T04:47:40.695927+00:00"
+SAMPLED_TS = 1_797_655_660.695927
+RESETS_AT = 1_797_892_265
 
 
 def report(*lanes):
@@ -143,6 +146,48 @@ def test_codex_nested_windows_preserve_role_duration_and_status_clock():
     assert short["observed_at"] == NOW - 60 and short["reset_at"] == NOW + 60
     assert short["key"] != long["key"] and "account" not in short["scope"]
     assert short["used"] is short["limit"] is short["remaining"] is None
+
+
+@pytest.mark.parametrize("sampled", [SAMPLED_AT, SAMPLED_AT.replace("+00:00", "Z")])
+def test_fresh_codex_lane_accepts_fractional_seconds_and_utc_offsets(sampled):
+    raw = {
+        "schema": 1,
+        "generatedAt": SAMPLED_AT,
+        "intervalSeconds": 900,
+        "lanes": [
+            {
+                "id": "codex:a",
+                "kind": "codex",
+                "status": "exhausted",
+                "sampledAt": sampled,
+                "meters": [{"limitId": "codex", "usedPercent": 100, "resetsAt": RESETS_AT}],
+            }
+        ],
+    }
+    (row,) = normalize_lane_windows(raw, now=SAMPLED_TS + 30)
+    assert row["status"] == "measured" and row["reason"] is None
+    assert row["used_percent"] == "100"
+    assert row["observed_at"] == SAMPLED_TS
+    assert row["reset_at"] == RESETS_AT
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["2026-12-19T04:47:40", "2026-12-19T04:47:40.5", "", 1797655660, "not-a-date"],
+)
+def test_lane_sampled_at_rejects_naive_empty_and_non_string(bad):
+    raw = report(
+        {
+            "id": "codex:a",
+            "kind": "codex",
+            "status": "ok",
+            "sampledAt": bad,
+            "meters": [{"limitId": "codex", "usedPercent": 50, "resetsAt": NOW + 600}],
+        }
+    )
+    (row,) = normalize_lane_windows(raw, now=NOW)
+    assert row["status"] == "unknown" and row["observed_at"] is None
+    assert row["reason"] == "Observation time or sampling cadence is not certified."
 
 
 def test_fresh_global_clock_does_not_make_a_retained_lane_fresh():
