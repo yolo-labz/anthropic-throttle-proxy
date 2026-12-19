@@ -170,7 +170,11 @@
     {% else %}
     <dl>{% for signal, reading in components.health.items() %}
       <dt>{{ signal | replace('_', ' ') }}</dt>
-      <dd>{% if reading.current is none %}Unavailable: {{ reading.reason | replace('_', ' ') }}{% elif reading.current %}Yes{% else %}No{% endif %}</dd>
+      <dd>
+        <span class="ob-health-state">{% if reading.current is none %}Unavailable: {{ reading.reason | replace('_', ' ') }}{% elif reading.current %}Yes{% else %}No{% endif %}</span>
+        <small class="ob-health-evidence">{% if reading.evidence %}Evidence: {{ reading.evidence.source_ref | e }} · scope {{ reading.evidence.scope | e }}{% else %}Evidence: unavailable{% endif %}</small>
+        <small class="ob-health-age">Freshness: {{ reading.freshness.state | e }} · {% if reading.freshness.source_age_s is not none %}age {{ reading.freshness.source_age_s | round(0) | int }}s{% else %}age unavailable{% endif %}</small>
+      </dd>
     {% endfor %}</dl>
     {% endif %}
   </section></div>

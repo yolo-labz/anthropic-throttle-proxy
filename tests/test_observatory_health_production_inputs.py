@@ -6,15 +6,22 @@ Each test fails on the pre-change tree for one reason: nothing registered an
 """
 
 import time
+from pathlib import Path
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 from anthropic_throttle_proxy import config, history
+from anthropic_throttle_proxy.ui import auth, routes, usage
 from anthropic_throttle_proxy.ui import observatory_health_inputs as binder
 from anthropic_throttle_proxy.ui.observatory_health import HealthSignal
 from anthropic_throttle_proxy.ui.routes import _observatory_sections
 
 _REAL_SAMPLES = binder._samples
+_FIXTURE = (
+    Path(__file__).resolve().parents[1] / "specs/380-usage-panel/usage-summary.v1.example.json"
+)
 
 
 class Limiter:
@@ -162,3 +169,88 @@ def test_the_live_process_binder_is_what_attach_ui_reads():
     assert "attach_process_health(app)" in source
     assert source.index("attach_process_health(app)") < source.index("attach_ui(app)")
     assert time is not None
+
+
+async def _served_observatory():
+    app = web.Application()
+    binder.attach_process_health(app, clock=lambda: 1000.0)
+    routes.attach_ui(app)
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    async with TestClient(TestServer(app)) as client:
+        response = await client.get("/ui/observatory")
+        return response.status, await response.text()
+
+
+def _health_section(page):
+    return page.split("<h2>Operational health</h2>", 1)[1].split(
+        "<h2>Quota exhaustion forecast</h2>", 1
+    )[0]
+
+
+def _health_row(section, label):
+    marker = f"<dt>{label}</dt>"
+    assert marker in section, f"served health section lacks row {label!r}"
+    return section.split(marker, 1)[1].split("<dt>", 1)[0]
+
+
+async def test_served_observatory_health_renders_six_rows_with_evidence_and_age(monkeypatch):
+    monkeypatch.delenv(auth.ENV, raising=False)
+    monkeypatch.setenv(usage.ENV, str(_FIXTURE))
+    monkeypatch.setattr(usage, "_cache", {"key": None, "result": (None, None)})
+    monkeypatch.setitem(config.state, "upstream_egress_ok", True)
+    monkeypatch.setitem(config.state, "upstream_egress_last_check", 980.0)
+    monkeypatch.setitem(config.state, "upstream_auth_ok", True)
+    monkeypatch.setitem(config.state, "upstream_auth_last_check", 990.0)
+    monkeypatch.setattr(config, "bearer_limiters", {"a": Limiter(0.0)})
+    monkeypatch.setattr(history, "series", lambda: [_point(985.0, served=3)])
+    monkeypatch.setattr(
+        binder,
+        "_samples",
+        lambda now: [
+            {"name": "anthropic_requests_total", "labels": {"status": "200"}, "value": "4"}
+        ],
+    )
+
+    status, page = await _served_observatory()
+    assert status == 200
+    section = _health_section(page)
+    expected = {
+        "configuration": (f"process configuration: upstream={config.UPSTREAM.strip()}", "age 0s"),
+        "connectivity": ("upstream egress probe", "age 20s"),
+        "authentication": ("upstream credential probe", "age 10s"),
+        "observed activity": ("history ring: newest 30s window", "age 15s"),
+        "routing eligibility": ("bearer wall state: 1 bearer(s)", "age 0s"),
+        "successful inference": ("2xx request counters: 1 status/model series", "age 0s"),
+    }
+    for label, (evidence, age) in expected.items():
+        row = _health_row(section, label)
+        assert "Yes" in row
+        assert f"Evidence: {evidence}" in row
+        assert f"scope {binder.SCOPE}" in row
+        assert "Freshness: fresh" in row
+        assert age in row
+
+
+async def test_served_observatory_health_keeps_unknown_rows_without_evidence(monkeypatch):
+    monkeypatch.delenv(auth.ENV, raising=False)
+    monkeypatch.setenv(usage.ENV, str(_FIXTURE))
+    monkeypatch.setattr(usage, "_cache", {"key": None, "result": (None, None)})
+
+    status, page = await _served_observatory()
+    assert status == 200
+    section = _health_section(page)
+    for label in (
+        "connectivity",
+        "authentication",
+        "observed activity",
+        "routing eligibility",
+        "successful inference",
+    ):
+        row = _health_row(section, label)
+        assert "Unavailable: missing evidence" in row
+        assert "Evidence: unavailable" in row
+        assert "Freshness: unknown" in row
+        assert "age unavailable" in row
+    configuration = _health_row(section, "configuration")
+    assert "Yes" in configuration and "age 0s" in configuration
