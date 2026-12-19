@@ -200,6 +200,69 @@ def test_unavailable_receipt_yields_no_accounts(tmp_path, setup, state):
     assert (got_state, normalized["accounts"]) == (state, [])
 
 
+def test_snapshot_carries_local_observations_without_extra_fields():
+    observed = "2026-11-08T21:05:00Z"
+    snap = ac.snapshot(
+        credits=("absent", {"schema": 1, "accounts": []}),
+        bearer_state={},
+        candidate_bid=None,
+        api_label="test",
+        now=RECEIPT,
+        local_concurrency={
+            "observed_at": observed,
+            "scope": "local proxy",
+            "inflight": 2,
+            "limit": 3,
+            "raw_bearer": BID,
+        },
+        local_pacing={
+            "observed_at": observed,
+            "scope": "local proxy",
+            "live_cap": 2,
+            "hard_cap": 3,
+            "raw_bearer": BID,
+        },
+    )
+    assert snap["local_concurrency"] == {
+        "observed_at": observed,
+        "scope": "local proxy",
+        "inflight": 2,
+        "limit": 3,
+    }
+    assert snap["local_pacing"] == {
+        "observed_at": observed,
+        "scope": "local proxy",
+        "live_cap": 2,
+        "hard_cap": 3,
+    }
+    assert snap["local_max_age_s"] > 0
+    assert BID not in json.dumps(snap)
+
+
+def test_live_inputs_expose_in_process_limiter_counts(monkeypatch):
+    from anthropic_throttle_proxy import config
+
+    class _Limiter:
+        def snapshot(self):
+            return {
+                "inflight": 2,
+                "max_concurrent": 2,
+                "hard_max": 3,
+                "priority_inflight": 0,
+                "queued_total": 0,
+            }
+
+    monkeypatch.setattr(config, "bearer_limiters", {BID: _Limiter()})
+    live = ac._live_inputs()
+    concurrency = live["local_concurrency"]
+    pacing = live["local_pacing"]
+    assert concurrency["scope"] and pacing["scope"]
+    assert (concurrency["inflight"], concurrency["limit"]) == (2, 2)
+    assert (pacing["live_cap"], pacing["hard_cap"]) == (2, 3)
+    assert concurrency["observed_at"].endswith("Z")
+    assert pacing["observed_at"].endswith("Z")
+
+
 def _meta(reset: str) -> dict[str, str]:
     return {
         "anthropic-ratelimit-requests-limit": "50",
