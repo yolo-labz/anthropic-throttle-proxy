@@ -51,8 +51,8 @@ source manifest. This remains partial coverage of the configured cohort.
 The Intelligence Index moved from v5.0.2 to v5.1 on 18/12/2026. A version has
 two or three parts. Deprecated models carry no v5.1 score, and GLM-5.4 and
 MiniMax-M4 publish only Max and Low, so the example cohort requests those rows
-only. `reviewed_methodology_versions` still lists 5.0 and 5.0.2: selection
-holds with `benchmark_methodology_unreviewed` until the floors are reviewed.
+only. v5.1 is a reviewed version with a floor offset; see "Reviewed index
+versions" below.
 
 Every requested page must parse with one consistent methodology before the
 snapshot replaces its predecessor. A missing effort, changed FAQ, ambiguous
@@ -221,6 +221,41 @@ Expected output-token counts must include billable reasoning output when the
 provider charges for it. These scenario estimates do not certify future usage.
 The configured absolute floors apply only to reviewed methodology versions;
 an unfamiliar index version holds routing until the thresholds are reviewed.
+
+### Reviewed index versions
+
+The role floors are stated on the v5.0.x scale. A new index version re-bases
+every score, so the same number no longer means the same model tier.
+`methodology_floor_offsets` adds a fixed number of points to each role floor for
+one reviewed version; a version without an entry uses the floors unchanged. The
+receipt reports the role floor, the offset and the effective threshold. An
+explicit `min_intelligence` on a task is the caller's own number and is not
+shifted.
+
+v5.1 review (19/12/2026). Nine exact model/effort rows were read under both
+versions on 18/12/2026:
+
+| Model, effort | v5.0.2 | v5.1 | Difference |
+|---|---|---|---|
+| GLM-5.4, max | 42 | 37 | -5 |
+| GPT-6.2 Sol, high | 55 | 51 | -4 |
+| GPT-6.2 Sol, max | 57 | 54 | -3 |
+| GPT-6.3 Astra, high | 61 | 58 | -3 |
+| GPT-6.3 Astra, max | 64 | 61 | -3 |
+| Gemini 4 Neon, high | 60 | 57 | -3 |
+| Gemini 4 Neon, xhigh | 62 | 59 | -3 |
+| MiniMax-M4, max | 47 | 43 | -4 |
+| Muse Ember 1.1, max | 41 | 37 | -4 |
+
+The offset is the median difference, -3. The effective v5.1 floors are 33, 47
+and 57. With that offset the same rows qualify for every role on both scales.
+With the floors unchanged, the critical role would keep GPT-6.3 Astra at Max
+only and drop Astra High, Neon High and Neon Xhigh. The offset keeps the
+approved allocation; it does not make any role stricter or looser.
+
+To review the next version: read the same exact rows under the old and the new
+version, take the median difference, check that each role keeps the same
+qualified rows, then add the version and its offset in one change.
 
 Optional `local_quality` records carry `identity`, `task_kind`,
 `harness_version`, `attempts`, `accepted`, `posterior_mean`,

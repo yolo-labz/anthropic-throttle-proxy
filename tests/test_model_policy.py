@@ -387,3 +387,76 @@ def test_no_input_mutation():
     before = copy.deepcopy((request, route, evidence))
     select_model(request, [route], evidence, now=NOW)
     assert (request, route, evidence) == before
+
+
+# Exact model/effort rows read under both index versions on 18/12/2026 (public pages).
+V502_V51_PAIRS = {
+    "GLM-5.4:max": (42, 37),
+    "GPT-6.2 Sol:high": (55, 51),
+    "GPT-6.2 Sol:max": (57, 54),
+    "GPT-6.3 Astra:high": (61, 58),
+    "GPT-6.3 Astra:max": (64, 61),
+    "Gemini 4 Neon:high": (60, 57),
+    "Gemini 4 Neon:xhigh": (62, 59),
+    "MiniMax-M4:max": (47, 43),
+    "Muse Ember 1.1:max": (41, 37),
+}
+
+
+def _qualified(kind, version, column, policy=None):
+    names = sorted(V502_V51_PAIRS)
+    routes = [candidate(f"m{i}") for i in range(len(names))]
+    evidence = snapshot(
+        *(model(f"m{i}", intelligence=V502_V51_PAIRS[n][column]) for i, n in enumerate(names))
+    )
+    evidence["methodology_version"] = version
+    decision = select_model(task(kind=kind), routes, evidence, now=NOW, policy=policy)
+    floored = {
+        row["identity"]
+        for row in decision["exclusions"]
+        if "relative_task_quality_floor" in row["reasons"]
+    }
+    return decision, {n for i, n in enumerate(names) if identity(routes[i]) not in floored}
+
+
+@pytest.mark.parametrize("kind", ["docs_research", "log_format", "bounded_edit", "critical"])
+def test_reviewed_v51_offset_keeps_the_same_rows_qualified_for_each_role(kind):
+    before, old = _qualified(kind, "5.0.2", 0)
+    after, new = _qualified(kind, "5.1", 1)
+    assert old == new
+    assert after["state"] == "selected" and old
+    assert before["allocation_policy"]["methodology_floor_offset"] == 0
+    assert after["allocation_policy"]["methodology_floor_offset"] == -3
+    assert after["quality_threshold"] == before["quality_threshold"] - 3
+    assert (
+        after["allocation_policy"]["min_intelligence"]
+        == (before["allocation_policy"]["min_intelligence"])
+    )
+
+
+def test_unshifted_floor_on_v51_would_drop_the_critical_incumbents():
+    # Why the offset exists: 60 on the v5.1 scale admits only one of four former rows.
+    _, old = _qualified("critical", "5.0.2", 0)
+    _, unshifted = _qualified("critical", "5.1", 1, {"methodology_floor_offsets": {}})
+    assert old - unshifted == {"GPT-6.3 Astra:high", "Gemini 4 Neon:high", "Gemini 4 Neon:xhigh"}
+
+
+def test_unreviewed_index_version_still_holds_and_bad_offsets_are_refused():
+    route, evidence = candidate(), snapshot(model(intelligence=90))
+    evidence["methodology_version"] = "5.2"
+    decision = select_model(task(), [route], evidence, now=NOW)
+    assert decision["state"] == "hold"
+    assert "benchmark_methodology_unreviewed" in exclusions(decision)[identity(route)]
+    for bad in ({"5.1": "low"}, {"5.1": float("nan")}, ["5.1"]):
+        with pytest.raises(ValueError, match="invalid_methodology_floor_offsets"):
+            select_model(
+                task(), [route], snapshot(), now=NOW, policy={"methodology_floor_offsets": bad}
+            )
+
+
+def test_floor_offset_never_makes_a_role_floor_negative():
+    route, evidence = candidate(), snapshot(model(intelligence=1))
+    evidence["methodology_version"] = "5.1"
+    decision = select_model(task(kind="general"), [route], evidence, now=NOW)
+    assert decision["state"] == "selected"
+    assert decision["quality_threshold"] >= 0

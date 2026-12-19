@@ -87,7 +87,10 @@ DEFAULTS = {
     "hysteresis_min_improvement": 0.10,
     "allow_unknown_cash": False,
     "allow_unknown_latency": True,
-    "reviewed_methodology_versions": ["5.0", "5.0.2"],
+    "reviewed_methodology_versions": ["5.0", "5.0.2", "5.1"],
+    # Points added to a role floor on that index version. The floors were set on the
+    # v5.0.x scale; v5.1 reads nine exact model/effort rows 3 to 5 points lower.
+    "methodology_floor_offsets": {"5.1": -3},
     "allocation_policy_source": "user-approved task and quota reserve policy 2026-12-13",
     "quota_reserve": {
         "provider": "codex-subscription",
@@ -160,6 +163,11 @@ def _policy(task: dict, policy: dict | None) -> dict:
         raise ValueError("invalid_objective")
     if not _finite(merged.get("min_intelligence")):
         raise ValueError("invalid_min_intelligence")
+    offsets = merged.get("methodology_floor_offsets") or {}
+    if not isinstance(offsets, dict) or not all(
+        type(value) in (int, float) and math.isfinite(value) for value in offsets.values()
+    ):
+        raise ValueError("invalid_methodology_floor_offsets")
     reserve = merged.get("quota_reserve") or {}
     if reserve and (
         not _finite(reserve.get("used_fraction_threshold"))
@@ -467,6 +475,10 @@ def select_model(
 ) -> dict:
     """Return an auditable recommendation, or a typed hold with no fallback."""
     settings = _policy(task, policy)
+    version = snapshot.get("methodology_version")
+    offsets = settings.get("methodology_floor_offsets") or {}
+    floor_offset = offsets.get(version, 0) if isinstance(version, str) else 0
+    role_floor = max(0, settings["min_intelligence"] + floor_offset)
     decision: dict[str, Any] = {
         "schema": "model-selection-decision/1",
         "created_at": now,
@@ -482,6 +494,7 @@ def select_model(
             "source": settings["allocation_policy_source"],
             "measured_task_win": False,
             "min_intelligence": settings["min_intelligence"],
+            "methodology_floor_offset": floor_offset,
             "quality_retention": settings["quality_retention"],
             "preferred_identities": settings["preferred_identities"],
             "quota_reserve": settings["quota_reserve"],
@@ -580,7 +593,7 @@ def select_model(
             )
     if pool:
         threshold = max(
-            settings["min_intelligence"],
+            role_floor,
             max(row["intelligence"] for row in pool) * settings["quality_retention"],
         )
         if "min_intelligence" in task:
