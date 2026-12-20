@@ -155,11 +155,14 @@ def guard(handler: Handler) -> Handler:
 
 
 def _login_page(error: str = "") -> web.Response:
+    from .routes import _ASSET_V
+
     note = f'<p role="alert">{html.escape(error)}</p>' if error else ""
     page = (
         "<!doctype html><html lang=en><meta charset=utf-8>"
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Throttler · sign in</title><link rel="stylesheet" href="/ui/static/style.css">'
+        "<title>Throttler · sign in</title>"
+        f'<link rel="stylesheet" href="/ui/static/style.css?v={_ASSET_V}">'
         "<main><h1>Throttler</h1>"
         f'{note}<form method="post" action="{LOGIN_PATH}">'
         '<label for="token">Dashboard token</label> '

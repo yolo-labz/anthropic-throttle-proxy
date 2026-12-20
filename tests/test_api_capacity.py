@@ -20,6 +20,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from anthropic_throttle_proxy import api_capacity as ac
+from anthropic_throttle_proxy.ui import routes
 
 try:  # PR #28's token gate; until it lands api_capacity fails closed on its own.
     from anthropic_throttle_proxy.ui import auth
@@ -439,6 +440,7 @@ async def test_routes_serve_json_and_panel(tmp_path, monkeypatch):
     assert doc["schema"] == "api-capacity.v1" and doc["credits_file"]["state"] == "ok"
     assert "htmx.org@1.9.12" in page and "<html" not in fragment
     assert 'name="viewport"' in page and 'class="table-panel" tabindex="0"' in page
+    assert f'href="/ui/static/style.css?v={routes._ASSET_V}"' in page
     assert 'aria-label="API allowance"' in page and "table-panel" not in fragment
     assert "balance unknown" in fragment
     assert RAW_ACCOUNT not in page + fragment + json.dumps(doc)

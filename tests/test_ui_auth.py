@@ -9,7 +9,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from anthropic_throttle_proxy import consumers as cs
-from anthropic_throttle_proxy.ui import auth, cache_health, usage
+from anthropic_throttle_proxy.ui import auth, cache_health, routes, usage
 from anthropic_throttle_proxy.ui.routes import attach_ui
 
 FIXTURE_KEY = "fixture-ui-token-7f3a"
@@ -128,7 +128,9 @@ async def test_remote_allowed_with_header_token(gated):
 async def test_login_cookie_and_csrf(gated):
     client = await _client(remote=True)
     try:
-        assert (await client.get(auth.LOGIN_PATH)).status == 200
+        login = await client.get(auth.LOGIN_PATH)
+        assert login.status == 200
+        assert f'href="/ui/static/style.css?v={routes._ASSET_V}"' in await login.text()
         wrong = await client.post(auth.LOGIN_PATH, data={"token": "nope"}, allow_redirects=False)
         assert wrong.status == 401
         ok = await client.post(auth.LOGIN_PATH, data={"token": FIXTURE_KEY}, allow_redirects=False)

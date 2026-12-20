@@ -839,7 +839,7 @@ def render_fragment(snap: Mapping[str, Any]) -> str:
 _PAGE: Final[str] = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>API capacity</title>'
     '<meta name="viewport" content="width=device-width,initial-scale=1">'
-    '<link rel="stylesheet" href="/ui/static/style.css">'
+    '<link rel="stylesheet" href="/ui/static/style.css?v={asset_v}">'
     '<script src="https://unpkg.com/htmx.org@1.9.12" '
     'integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrxeTUQyRjrOnlCoYta87iKBWq3EsdM2" '
     'crossorigin="anonymous"></script>'
@@ -865,10 +865,11 @@ def attach_api_capacity(app: web.Application) -> None:
         return web.json_response(current())
 
     async def capacity_html(request: web.Request) -> web.Response:
-        fragment = render_fragment(current())
-        text = (
-            fragment if request.headers.get("HX-Request") else _PAGE.replace("{fragment}", fragment)
-        )
+        from .ui.routes import _ASSET_V
+
+        text = render_fragment(current())
+        if not request.headers.get("HX-Request"):
+            text = _PAGE.format(asset_v=_ASSET_V, fragment=text)
         return web.Response(text=text, content_type="text/html")
 
     app.router.add_get("/__throttle/api-capacity", _guarded(capacity_json))
