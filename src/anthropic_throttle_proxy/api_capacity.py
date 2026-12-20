@@ -838,11 +838,13 @@ def render_fragment(snap: Mapping[str, Any]) -> str:
 
 _PAGE: Final[str] = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>API capacity</title>'
+    '<meta name="viewport" content="width=device-width,initial-scale=1">'
     '<link rel="stylesheet" href="/ui/static/style.css">'
     '<script src="https://unpkg.com/htmx.org@1.9.12" '
     'integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrxeTUQyRjrOnlCoYta87iKBWq3EsdM2" '
     'crossorigin="anonymous"></script>'
-    '</head><body><main><section id="api-capacity" hx-get="/ui/api-capacity" '
+    '</head><body><main><section id="api-capacity" class="table-panel" tabindex="0" '
+    'aria-label="API allowance" hx-get="/ui/api-capacity" '
     'hx-trigger="every 10s" hx-swap="innerHTML">{fragment}</section></main></body></html>'
 )
 

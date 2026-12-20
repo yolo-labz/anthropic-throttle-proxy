@@ -61,6 +61,15 @@ async def test_doubtful_series_shows_its_specific_reason(tmp_path, mutate, expec
     assert "Estimated seconds" not in section
 
 
+async def test_repeated_reading_explains_why_there_is_no_forecast(tmp_path):
+    rows = rising(130, base=0.10)
+    rows[-1]["duplicate_sample"] = True
+    write(tmp_path / "m.jsonl", rows)
+    section = await served_forecast(tmp_path / "m.jsonl", now=now_after(rows), account=stable)
+    assert "Repeated readings cannot establish a usage rate" in section
+    assert "Estimated seconds" not in section
+
+
 async def test_stale_meter_shows_stale_history(tmp_path):
     rows = rising(130, base=0.10)
     write(tmp_path / "m.jsonl", rows)

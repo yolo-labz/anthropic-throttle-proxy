@@ -438,6 +438,8 @@ async def test_routes_serve_json_and_panel(tmp_path, monkeypatch):
         fragment = await (await client.get("/ui/api-capacity", headers={"HX-Request": "1"})).text()
     assert doc["schema"] == "api-capacity.v1" and doc["credits_file"]["state"] == "ok"
     assert "htmx.org@1.9.12" in page and "<html" not in fragment
+    assert 'name="viewport"' in page and 'class="table-panel" tabindex="0"' in page
+    assert 'aria-label="API allowance"' in page and "table-panel" not in fragment
     assert "balance unknown" in fragment
     assert RAW_ACCOUNT not in page + fragment + json.dumps(doc)
     assert "#" not in fragment  # token classes only, no raw hex colours

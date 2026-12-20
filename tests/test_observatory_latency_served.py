@@ -68,6 +68,12 @@ async def test_recorded_windows_replace_the_unavailable_notice():
     assert counts(page) == 13  # one cell per duration bucket of the single window
 
 
+async def test_one_boundary_explains_why_there_is_no_latency_window():
+    status, page = await serve([snap(0, count=2, total=1.0)])
+    assert status == 200 and counts(page) == 0
+    assert f"two consecutive {G // 60}-minute readings" in page
+
+
 async def test_a_restart_and_a_missed_boundary_stay_explicit_gaps():
     snapshots = [
         snap(0, count=2, total=1.0),

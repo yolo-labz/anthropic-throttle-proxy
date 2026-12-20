@@ -502,6 +502,16 @@ def test_the_capacity_heading_does_not_repeat_the_hero_sentence():
     )
 
 
+def test_polled_table_panels_scroll_without_moving_the_page():
+    """The named, focusable scroller must survive the HTMX innerHTML swap."""
+    dashboard = _DASH.read_text()
+    for panel in ("projects", "consumers", "api-capacity", "usage", "cache"):
+        tag = re.search(rf'<section[^>]*id="{panel}"[^>]*>', dashboard).group()
+        assert 'class="table-panel"' in tag and 'tabindex="0"' in tag
+        assert 'aria-label="' in tag and 'hx-swap="innerHTML"' in tag
+    assert re.search(r"\.table-panel\s*\{[^}]*overflow-x:\s*auto", _css())
+
+
 def test_narrow_capacity_records_keep_their_field_labels():
     """Stacked cells need visible labels; desktop still uses native headers."""
     html = _render(subscriptions=[_row()])

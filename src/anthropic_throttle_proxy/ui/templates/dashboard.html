@@ -62,14 +62,14 @@
     </section>
 
     {# Per-project share of the 5 h window — one advisory card (allocator §6). #}
-    <section id="projects" aria-label="5 h window share by project" hx-get="/ui/projects" hx-trigger="load, every 10s" hx-target="#projects" hx-swap="innerHTML">
+    <section id="projects" class="table-panel" tabindex="0" aria-label="5 h window share by project" hx-get="/ui/projects" hx-trigger="load, every 10s" hx-target="#projects" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>
 
     {# Spec 378: who burns the window — per-project spend plus the seats seen
        (x-anthropic-throttle-seat, observation only). THROTTLE_CONSUMERS_VIEW=1. #}
     {% if consumers_view | default(false) %}
-    <section id="consumers" aria-label="consumer burn by project and seat" hx-get="/ui/consumers" hx-trigger="load, every 10s" hx-target="#consumers" hx-swap="innerHTML">
+    <section id="consumers" class="table-panel" tabindex="0" aria-label="consumer burn by project and seat" hx-get="/ui/consumers" hx-trigger="load, every 10s" hx-target="#consumers" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>
     {% endif %}
@@ -77,20 +77,20 @@
     {# Metered API allowance (api-capacity.v1) — receipts projected read-only, one
        meter per account, every value carrying its own observed_at/freshness. #}
     {% if api_capacity_enabled is defined and api_capacity_enabled() %}
-    <section id="api-capacity" aria-label="API allowance" hx-get="/ui/api-capacity" hx-trigger="load, every 30s" hx-target="#api-capacity" hx-swap="innerHTML">
+    <section id="api-capacity" class="table-panel" tabindex="0" aria-label="API allowance" hx-get="/ui/api-capacity" hx-trigger="load, every 30s" hx-target="#api-capacity" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>
     {% endif %}
 
     {# Token usage by provider/model/pane (spec 380) — only when THROTTLE_USAGE_SUMMARY_PATH is set. #}
     {% if usage_panel_enabled is defined and usage_panel_enabled() %}
-    <section id="usage" aria-label="token usage" hx-get="/ui/usage" hx-trigger="load, every 30s" hx-target="#usage" hx-swap="innerHTML">
+    <section id="usage" class="table-panel" tabindex="0" aria-label="token usage" hx-get="/ui/usage" hx-trigger="load, every 30s" hx-target="#usage" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>
     {% endif %}
 
     {# Live prompt-cache health, this process only (spec 381). #}
-    <section id="cache" aria-label="prompt-cache health" hx-get="/ui/cache" hx-trigger="load, every 10s" hx-target="#cache" hx-swap="innerHTML">
+    <section id="cache" class="table-panel" tabindex="0" aria-label="prompt-cache health" hx-get="/ui/cache" hx-trigger="load, every 10s" hx-target="#cache" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>
 

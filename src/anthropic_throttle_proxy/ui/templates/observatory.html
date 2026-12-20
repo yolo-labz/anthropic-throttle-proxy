@@ -144,6 +144,7 @@
     <section>
       <h2>Forwarded request latency</h2>
       <p>Unavailable: no admitted histogram selection.</p>
+      <p>Each window needs two consecutive 15-minute readings from the same gateway process. A restart or a missed reading leaves a gap.</p>
     </section>
     {% elif section_id == 'ob-investigate-timeline' and investigate is none %}
     <section>
@@ -182,6 +183,8 @@
     <h2>Quota exhaustion forecast</h2>
     {% if components.forecast.estimate is not none %}
     <p>Estimated seconds to exhaustion after observation: {{ components.forecast.estimate.eta_after_observation_s | round(1) }}.</p>
+    {% elif components.forecast.reason == 'duplicate_sample' %}
+    <p>Unavailable: the meter has not confirmed a new reading. Repeated readings cannot establish a usage rate.</p>
     {% elif components.forecast.state == 'unknown' %}
     <p>Unavailable: {{ components.forecast.reason | replace('_', ' ') }}.</p>
     {% else %}<p>{{ components.forecast.reason | replace('_', ' ') }}.</p>{% endif %}

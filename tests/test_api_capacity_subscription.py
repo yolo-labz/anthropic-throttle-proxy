@@ -116,6 +116,14 @@ def test_one_row_per_account_label():
     assert all(r.state == ConstraintState.CURRENT for r in rows)
 
 
+def test_no_reading_is_distinct_from_a_broken_clock():
+    entry = _entry(util_7d=None, reset_at=None, observed_at=None, stale=True)
+    row = _row(_snap(subscription_window=[entry]))
+    assert (row.state, row.used) == (ConstraintState.UNKNOWN, None)
+    assert "No provider reading" in row.reason
+    assert "clock" in _row(_snap(subscription_window=[_entry(observed_at=None)])).reason
+
+
 def test_stale_subscription_window_withholds_utilization():
     row = _row(_snap(subscription_window=[_entry(observed_at=_iso(NOW - 61))], max_age=60))
     assert row.state == ConstraintState.STALE

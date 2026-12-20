@@ -330,6 +330,14 @@ def _subscription_row(entry_raw: object, snapshot: Mapping, now: float) -> Const
         snapshot.get("local_max_age_s"),
         "Subscription window observation exceeds its maximum observation age",
     )
+    if (
+        label is not None
+        and entry.get("window") == "7d"
+        and util is None
+        and entry.get("observed_at") is None
+        and entry.get("reset_at") is None
+    ):
+        verdict = ConstraintState.UNKNOWN, "No provider reading for this 7-day window yet"
     if verdict is None and entry.get("stale") is True:
         verdict = ConstraintState.STALE, "Subscription window observation is marked stale"
     if verdict is None and reset is not None and reset <= now:
