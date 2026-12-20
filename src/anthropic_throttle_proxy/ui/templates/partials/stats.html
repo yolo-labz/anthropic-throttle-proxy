@@ -136,7 +136,7 @@
     </div>
   </div>
   <div class="tps-side">
-    <span class="gauge-label">{% if output_accounting | default(false) %}Combined output throughput{% else %}{{ workload_label | default('local') }} output throughput{% endif %}</span>
+    <span class="gauge-label">{% if output_accounting | default(false) %}Combined output throughput · Pi on this host{% else %}{{ workload_label | default('local') }} output throughput{% endif %}</span>
     <div class="gauge-row">
       {% if tps.seen %}
       <span class="tps-detail">last {{ '%.0f'|format(tps.window_s) }}s · 10s peak <b>{{ '%.0f'|format(tps.peak) }}</b> · scale {{ '%.0f'|format(tps.scale) }} tokens/s</span>
@@ -148,7 +148,7 @@
       {% endif %}
     </div>
     <span class="tps-foot">{% if output_accounting | default(false) %}{% if tps.seen %}exact output / {{ '%.0f'|format(tps.window_s) }} wall-clock seconds · accounted at completion{% else %}{{ output_accounting.reason }}; not a measured zero{% endif %}{% elif tps.seen %}accounted at completion · in+cache {{ '%.1f'|format(tps.tok_in_now) }}/s (prompt-side total, cache included){% if tps.tok_in_fresh is not none %} · fresh {{ '%.1f'|format(tps.tok_in_fresh) }}/s{% endif %}{% elif tps.stale %}throughput sample stale; not a current reading{% else %}waiting for accounted output; not a measured zero{% endif %}</span>
-    {% if output_accounting | default(false) %}<span class="tps-foot">Partial coverage · Pi on this host only · {{ output_accounting.providers | length }} provider labels in window · non-Pi / other hosts unmeasured</span>{% endif %}
+    {% if output_accounting | default(false) %}<span class="tps-foot">Partial coverage · {{ output_accounting.providers | length }} provider label{{ 's' if output_accounting.providers | length != 1 else '' }} in window · non-Pi / other hosts unmeasured</span>{% endif %}
     <span class="tps-foot">Accounted throughput · not a subscription quota{% if tps.sample_age_s is not none %} · sample {{ '%.0f'|format(tps.sample_age_s) }}s old{% endif %}</span>
   </div>
 </section>
@@ -198,16 +198,18 @@
 {% if tps | default(false) or signals %}</div>{% endif %}
 
 {% if account_pool | default(none) %}
-<section class="board rail-panel" aria-labelledby="account-pool-heading" data-account-pool>
-  <h2 id="account-pool-heading">Account distribution
-    <span class="h2-note">{{ 'Round-robin · equal token work' if account_pool.mode == 'round_robin' else account_pool.mode }}</span>
-  </h2>
-  <p class="panel-meta">
-    {{ account_pool.eligible }} / {{ account_pool.rows | length }} eligible · since {{ account_pool.since }} (service start)
-    {% if account_pool.eligible == 1 %} · single-account service while siblings are unavailable{% endif %}
-  </p>
+<section class="rail-panel" aria-labelledby="account-pool-heading" data-account-pool>
+  <div class="pool-heading">
+    <h2 id="account-pool-heading">Account distribution
+      <span class="count">{{ account_pool.eligible }} / {{ account_pool.rows | length }} eligible</span>
+    </h2>
+    <p class="panel-meta">
+      <span>Routing: {{ account_pool.mode | replace('_', ' ') }}</span>
+      <span>Local traffic since {{ account_pool.since }} (service start)</span>
+    </p>
+  </div>
   <div class="bearers-wrap" tabindex="0" role="region" aria-label="Per-account request and token distribution">
-    <table class="bearers">
+    <table class="bearers pool" role="table">
       <thead><tr>
         <th scope="col">account</th><th scope="col">routing state</th>
         <th scope="col" title="Upstream attempts, including retries; cancelled queued requests are excluded">requests · share</th>
@@ -217,20 +219,23 @@
       <tbody>
       {% for a in account_pool.rows %}
         <tr data-pool-account="{{ a.label }}">
-          <th scope="row">{{ a.label }}</th>
-          <td>{{ a.reason }}</td>
-          <td>{{ "{:,}".format(a.attempts) }} · {{ (a.request_share | string) + '%' if a.request_share is not none else 'no samples' }}</td>
-          <td>{{ "{:,}".format(a.tokens) }} · {{ (a.token_share | string) + '%' if a.token_share is not none else 'no samples' }}
+          <th scope="row" data-label="account">{{ a.label }}</th>
+          <td data-label="routing state">{{ a.reason }}</td>
+          <td data-label="requests · share">{{ "{:,}".format(a.attempts) }} · {{ (a.request_share | string) + '%' if a.request_share is not none else 'no samples' }}</td>
+          <td data-label="observed tokens · share">{{ "{:,}".format(a.tokens) }} · {{ (a.token_share | string) + '%' if a.token_share is not none else 'no samples' }}
             {% if a.estimated %}<span class="tag-stale">{{ a.estimated }} unmetered attempt{{ 's' if a.estimated != 1 else '' }} · balancing estimated</span>{% endif %}
           </td>
-          <td>{{ (a.quota_5h | string) + '%' if a.quota_5h is not none else 'unknown' }}</td>
-          <td>{{ (a.quota_7d | string) + '%' if a.quota_7d is not none else 'unknown' }}</td>
+          <td data-label="5h quota used">{{ (a.quota_5h | string) + '%' if a.quota_5h is not none else 'unknown' }}</td>
+          <td data-label="7d quota used">{{ (a.quota_7d | string) + '%' if a.quota_7d is not none else 'unknown' }}</td>
         </tr>
       {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="panel-meta">Equal-size work rotates; larger measured responses are compensated. Shares describe local direct traffic, not equal billing-window percentages. Quota holds are never bypassed.</p>
+  <p class="pool-note">
+    Shares measure local traffic, not quota usage.
+    {% if account_pool.mode == 'round_robin' %}Equal-size work rotates; larger responses count toward the next turn. Quota holds still apply.{% endif %}
+  </p>
 </section>
 {% endif %}
 

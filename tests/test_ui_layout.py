@@ -502,6 +502,45 @@ def test_the_capacity_heading_does_not_repeat_the_hero_sentence():
     )
 
 
+def _pool(mode="budget_paced"):
+    account = dict(
+        label="primary",
+        reason="eligible",
+        attempts=0,
+        request_share=None,
+        tokens=0,
+        token_share=None,
+        estimated=0,
+        quota_5h=None,
+        quota_7d=None,
+    )
+    return _render(account_pool=dict(mode=mode, since="09:15", eligible=1, rows=[account]))
+
+
+def test_account_distribution_does_not_use_the_capacity_boards_fixed_caption_row():
+    html = _pool()
+    pool = re.search(r"<section[^>]*data-account-pool>(.*?)</section>", html, re.S)
+    assert pool and "board" not in pool.group().split(">", 1)[0]
+    header, footer = pool.group(1).split("</table>")
+    assert "1 / 1 eligible" in header and "09:15" in header
+    assert "Routing: budget paced" in header and "siblings" not in header
+    assert "no samples" in header and "unknown" in header
+    assert "not quota" in footer and "rotates" not in footer
+    assert "rotates" in _pool("round_robin")
+
+
+def test_narrow_account_records_pair_each_value_with_its_column_label():
+    html = _pool()
+    labels = re.findall(r'<th scope="col"[^>]*>([^<]+)</th>', html)
+    assert len(labels) == 6
+    assert re.findall(r'data-label="([^"]+)"', html) == labels
+    assert "table.pool [data-label]::before" in _css()
+
+
+def test_dashboard_navigation_uses_the_contrast_checked_accent():
+    assert re.search(r"\.config a,\s*\.workload-picker a\s*\{[^}]*color: var\(--accent\)", _css())
+
+
 def test_polled_table_panels_scroll_without_moving_the_page():
     """The named, focusable scroller must survive the HTMX innerHTML swap."""
     dashboard = _DASH.read_text()
