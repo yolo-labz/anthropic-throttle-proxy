@@ -28,6 +28,7 @@ PROCESS_SOURCE = "gateway-process"
 LANE_SOURCE = "subscription-lanes"
 OAUTH_SOURCE = "oauth-endpoint"
 PROCESS_MAX_AGE_S = VIEW_MAX_AGE_S[PROCESS_SOURCE]
+_MAX_LIVE_ENTITIES = 256
 
 
 def _text(value: object) -> str | None:
@@ -178,7 +179,7 @@ def assemble_live(process, report, oauth, summary, previous, comparisons) -> dic
         if previous is not None and 0 < now - previous["observed_at"] < PROCESS_MAX_AGE_S
         else None
     )
-    return {
+    result = {
         "version": "observatory-live-v1",
         "observed_at": now,
         "source_key": PROCESS_SOURCE,
@@ -200,3 +201,24 @@ def assemble_live(process, report, oauth, summary, previous, comparisons) -> dic
         ),
         "freshness": freshness,
     }
+    # A counter contributes both a delta and a rate. Never present a partial set.
+    fixed = ("gauges", "subscriptions", "cache", "latency", "health", "history", "freshness")
+    remaining = _MAX_LIVE_ENTITIES - sum(len(result[name]) for name in fixed)
+    if remaining < 1:
+        raise ValueError("Live observations exceed the poll budget")
+    if len(result["rates"]) > remaining:
+        result["rates"] = [
+            {
+                "key": "counter-capacity",
+                "label": "Counter changes and rates",
+                "kind": "count",
+                "unit": "series",
+                "scope": {},
+                "source_key": PROCESS_SOURCE,
+                "observed_at": now,
+                "status": "unavailable",
+                "value": None,
+                "reason": "Too many counters for the live panel; no subset is shown.",
+            }
+        ]
+    return result

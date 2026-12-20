@@ -66,12 +66,25 @@ async def test_recorded_windows_replace_the_unavailable_notice():
     assert '<time datetime="2027-01-15T08:00:00+00:00">' in page
     assert '<time datetime="2027-01-15T08:15:00+00:00">' in page
     assert counts(page) == 13  # one cell per duration bucket of the single window
+    assert "latest recorded gateway process" not in page
 
 
 async def test_one_boundary_explains_why_there_is_no_latency_window():
     status, page = await serve([snap(0, count=2, total=1.0)])
     assert status == 200 and counts(page) == 0
     assert f"two consecutive {G // 60}-minute readings" in page
+
+
+async def test_restart_explains_missing_counts_until_the_next_boundary():
+    snapshots = [
+        snap(0, count=1, total=0.5),
+        snap(1, count=3, total=1.5),
+        snap(2, count=0, total=0, segment="start-2"),
+    ]
+    status, page = await serve(snapshots)
+    assert status == 200 and counts(page) == 0
+    assert page.count("latest recorded gateway process") == 1
+    assert f"missed {G // 60}-minute reading" in page
 
 
 async def test_a_restart_and_a_missed_boundary_stay_explicit_gaps():
@@ -85,6 +98,7 @@ async def test_a_restart_and_a_missed_boundary_stay_explicit_gaps():
     status, page = await serve(snapshots)
     assert status == 200
     assert page.count("No histogram was supplied.") == 4  # 0-1, 1-2, 2-3, 3-4
+    assert page.count("a gap, not a count of zero") == 1
     assert page.count('<span class="latency-count">2</span>') >= 1  # only 4-5 is a window
     assert "Cumulative buckets or independent totals are inconsistent." not in page
 

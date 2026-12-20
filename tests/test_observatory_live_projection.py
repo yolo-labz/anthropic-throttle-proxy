@@ -80,6 +80,39 @@ def project(comparisons, source, now, previous=None):
     return validate_live_envelope(result)
 
 
+def test_poll_budget_preserves_complete_counter_pairs_or_explains_the_gap():
+    cut = process(FIRST_CUT)
+    samples = cut.snapshot["samples"]
+    for i in range(119):
+        samples.append(
+            {
+                **samples[0],
+                "name": "anthropic_requests_total",
+                "kind": "counter",
+                "labels": {"model": f"fixture-{i}", "method": "POST", "status": "200"},
+                "value": "1",
+            }
+        )
+    extra = samples.pop()
+    full = assemble_live(cut, None, {}, None, None, SubscriptionComparisons())
+    # 118 model counters, the process rows and freshness fill exactly 256 slots.
+    assert len(validate_live_envelope(full)["rates"]) == 244
+    samples.append(extra)
+    overflow = assemble_live(cut, None, {}, None, None, SubscriptionComparisons())
+    (notice,) = validate_live_envelope(overflow)["rates"]
+    assert notice["status"] == "unavailable" and notice["value"] is None
+    assert "no subset" in notice["reason"]
+    assert overflow | {"rates": full["rates"]} == full
+
+
+def test_live_capture_fails_closed_if_even_the_notice_wont_fit(monkeypatch):
+    from anthropic_throttle_proxy.ui import observatory_live_projection as projection
+
+    monkeypatch.setattr(projection, "prompt_cache_measurements", lambda *_a, **_kw: [{}] * 256)
+    with pytest.raises(ValueError, match="poll budget"):
+        project(SubscriptionComparisons(), None, FIRST_CUT)
+
+
 def only_detail(envelope):
     row = next(row for row in envelope["subscriptions"] if row["scope"].get("lane") == "codex:a")
     matches = [

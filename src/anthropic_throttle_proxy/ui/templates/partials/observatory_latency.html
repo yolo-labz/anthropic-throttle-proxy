@@ -14,6 +14,9 @@
 <section class="ob-viz ob-viz--latency">
   <h2 class="ob-viz__title">Forwarded request latency</h2>
   <p class="ob-viz__meta">Wall-clock duration without queue wait. Counts describe change between scrapes, not exact event times. Counts are shown only for fully covered windows from the selected model and scrape series.</p>
+  {% if 'missing' in latency_heatmap.rows | map(attribute='status') %}
+  <p class="ob-viz__note">This chart uses readings from the latest recorded gateway process. A restart or a missed 15-minute reading leaves a gap, not a count of zero.</p>
+  {% endif %}
   {% if has_plot %}
   <figure>
     <figcaption class="ob-viz__title" id="{{ plot.id_prefix }}-title">Latency distribution by UTC window</figcaption>

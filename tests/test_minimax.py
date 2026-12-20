@@ -8,6 +8,7 @@ import json
 import time
 from contextlib import asynccontextmanager
 from email.utils import formatdate
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -671,6 +672,7 @@ async def test_real_stream_completion_reopens_after_cooldown(
 async def test_backdated_quota_observation_cannot_make_old_inflight_success_the_probe(
     fake_gateway,
     rearm,
+    monkeypatch,
 ):
     calls = 0
     old_started = asyncio.Event()
@@ -695,14 +697,17 @@ async def test_backdated_quota_observation_cannot_make_old_inflight_success_the_
         await asyncio.wait_for(old_started.wait(), 1)
         now = time.time()
         state = minimax.initialize()
-        reset = now + 0.08 if rearm == "reset" else now + 172800
+        # File I/O must not advance the plan past reset before we assert the 429.
+        if rearm == "reset":
+            monkeypatch.setattr(minimax, "time", SimpleNamespace(time=lambda: now))
+        reset = now + 1 if rearm == "reset" else now + 172800
         state.admission_path.write_text(
             json.dumps(observation(now, observed=now - 10, reset=reset))
         )
         assert (await post(client))[0] == 429
         closed_generation = state.entries[_FP]["generation"]
         if rearm == "reset":
-            await asyncio.sleep(max(0, reset - time.time()) + 0.01)
+            now = reset
         else:
             state.admission_path.write_text(
                 json.dumps(
