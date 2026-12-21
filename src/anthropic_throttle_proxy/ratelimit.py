@@ -47,10 +47,12 @@ def _bearer_id(headers: Mapping[str, str]) -> str:
     those requests share a single bypass slot rather than minting one slot
     per random caller.
     """
-    from . import minimax
+    from . import minimax, vertex
 
     if minimax.enabled():
         return minimax.bearer_id(headers)
+    if vertex.enabled():
+        return vertex.bearer_id(headers)
     auth = headers.get("Authorization") or headers.get("authorization")
     if not auth:
         api_key = headers.get("x-api-key") or headers.get("X-Api-Key") or headers.get("X-API-Key")
@@ -483,6 +485,7 @@ def _short_request_hint(body: bytes | None) -> tuple[int | None, bool]:
 # on every OpenAI-compat lane (measured: :8766 had no anthropic_tokens_total
 # rows at all before this).
 _USAGE_RE = re.compile(rb'"usage"\s*:\s*\{(?:[^{}]|\{[^{}]*\})*\}')
+_GOOGLE_USAGE_RE = re.compile(rb'"usageMetadata"\s*:\s*\{(?:[^{}]|\{[^{}]*\})*\}')
 
 
 def _safe_load_usage(raw: bytes) -> dict | None:
@@ -537,7 +540,8 @@ def _parse_sse_usage(buf: bytes) -> dict[str, int]:
     decoded first (see ``inflate_capture``).
     """
     totals = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
-    for match in _USAGE_RE.finditer(inflate_capture(buf)):
+    decoded = inflate_capture(buf)
+    for match in _USAGE_RE.finditer(decoded):
         usage_obj = _safe_load_usage(match.group(0))
         if usage_obj is None:
             continue
@@ -561,4 +565,17 @@ def _parse_sse_usage(buf: bytes) -> dict[str, int]:
         totals["input"] += prompt - cached
         totals["cache_read"] += cached
         totals["output"] += int(usage_obj.get("completion_tokens") or 0)
+    # Gemini repeats a CUMULATIVE usageMetadata on every chunk: keep the last one
+    # that counts tokens, never the sum. promptTokenCount includes the cached part.
+    last: dict = {}
+    for match in _GOOGLE_USAGE_RE.finditer(decoded):
+        usage_obj = _safe_load_usage(match.group(0))
+        if usage_obj and "promptTokenCount" in usage_obj:
+            last = usage_obj
+    prompt = max(0, int(last.get("promptTokenCount") or 0))
+    cached = min(max(0, int(last.get("cachedContentTokenCount") or 0)), prompt)
+    totals["input"] += prompt - cached
+    totals["cache_read"] += cached
+    totals["output"] += int(last.get("candidatesTokenCount") or 0)
+    totals["output"] += int(last.get("thoughtsTokenCount") or 0)
     return totals

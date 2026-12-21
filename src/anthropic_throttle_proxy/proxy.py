@@ -75,6 +75,7 @@ from . import points as _points
 from . import session_affinity as _session_affinity
 from . import summary_breaker as _summary_breaker
 from . import usage_allocator as _usage_allocator
+from . import vertex as _vertex
 from .body_shrink import shrink_body
 from .capability import attach_capability, record_loaded_module
 
@@ -1477,7 +1478,8 @@ def _metered_refusal(model: str) -> str | None:
     kind = reason.split(" ", 1)[0] if reason else "allowed"
     if kind != _metered_refusal_logged:
         _metered_refusal_logged = kind
-        log(f"api-key-candidate {'refused reason=' + reason if reason else 'allowed'}")
+        lane = "vertex-lane" if _vertex.enabled() else "api-key-candidate"
+        log(f"{lane} {'refused reason=' + reason if reason else 'allowed'}")
     return reason
 
 
@@ -3252,7 +3254,9 @@ CONTENT_TYPE_JSON = "application/json"
 def _retry_after_blocks_path(path: str) -> bool:
     """Retry-After admission pauses apply to generation traffic, not probes."""
     normalized = "/" + path.strip("/")
-    return normalized.endswith((MESSAGES_PATH, "/chat/completions", "/responses"))
+    return normalized.endswith((MESSAGES_PATH, "/chat/completions", "/responses")) or bool(
+        _vertex.generation_model(path)
+    )
 
 
 def _retry_after_remaining_for_path(limiter: FairBearerLimiter, path: str) -> float:
@@ -3378,6 +3382,19 @@ async def _try_forward(
                 f"retry_after={decision.retry_after_s} budget={decision.budget_label} "
                 f"used={decision.used}/{decision.budget}"
             )
+            attempt.local_prospective_refused = True
+            attempt.aimd_owned = True
+            attempt.final_status = response.status
+            attempt.response = response
+            attempt.meta = None
+            attempt.captured = None
+            return response, None
+    if vertex_model := _vertex.generation_model(request.path):
+        # Same provenance as the free budget above: our policy, not pushback. Checked
+        # per attempt, so a request that queued cannot outlive the budget.
+        reason = _metered_refusal(vertex_model)
+        if reason is not None:
+            response = _vertex.budget_refusal(reason)
             attempt.local_prospective_refused = True
             attempt.aimd_owned = True
             attempt.final_status = response.status
@@ -5882,11 +5899,14 @@ def _record_usage(
             cost = (count / 1_000_000.0) * rates[kind]
             M_COST.labels(model=model_label, kind=kind).inc(cost)
             spend_usd += cost
-        if (
+        metered = seat == _vertex.BEARER_ID or (
             seat == API_KEY_BEARER_ID
-            and spend_usd > 0
             and _metered_lane_bound()
             and not _caller_supplied_api_key(seat_headers)
+        )
+        if (
+            metered
+            and spend_usd > 0
             and not _metered_spend.record(
                 config.API_KEY_SPEND_FILE, spend_usd, config.API_KEY_USD_WINDOW_S, time.time()
             )
@@ -6178,7 +6198,11 @@ async def _finalize(
     if (
         attempt.captured
         and request.method == "POST"
-        and (MESSAGES_SUBPATH in path or COMPLETIONS_SUBPATH in path)
+        and (
+            MESSAGES_SUBPATH in path
+            or COMPLETIONS_SUBPATH in path
+            or _vertex.generation_model(path)
+        )
     ):
         _record_usage(
             model,
@@ -6474,7 +6498,7 @@ def _model_and_priority(
     Returns (model, model_label, req_max_tokens, req_has_tools, is_priority,
     synthetic_response); a non-None response is this tier's own answer.
     """
-    model = _extract_model_from_body(body) if body else ""
+    model = _vertex.generation_model(path) or (_extract_model_from_body(body) if body else "")
     model_label = model or "unknown"
     req_max_tokens, req_has_tools = _short_request_hint(body)
     synthetic_response = _synthetic_one_token_probe_response(

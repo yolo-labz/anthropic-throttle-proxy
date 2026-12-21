@@ -62,6 +62,18 @@ PRICING: dict[str, dict[str, float]] = {
         "cache_read": 0.0028,
         "cache_creation": 0.00,
     },
+    # --- Google Vertex AI, global endpoint (official card, read 21/12/2026) ----
+    # Carbon and Argon doubled on 01/12/2026; pi 1.7.0's catalog still has the old rate.
+    # Google starts charging for cache writes on 12/01/2027: 1.25x input.
+    "gemini-4-neon": {"input": 3.0, "output": 15.0, "cache_read": 0.15, "cache_creation": 0.00},
+    "gemini-4-carbon": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_creation": 0.00},
+    "gemini-4-argon": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_creation": 0.00},
+    "gemini-4-hydrogen": {
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.075,
+        "cache_creation": 0.00,
+    },
 }
 
 

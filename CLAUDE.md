@@ -44,6 +44,7 @@ Single-process aiohttp app, wired in `proxy.py::main()`. One line per part; the 
 - **Central tier** — `THROTTLE_CENTRAL_URL` forwards to central; unhealthy central falls back to direct upstream.
 - **Local account routing** — `THROTTLE_ACCOUNT_ROUTING=least_loaded` picks the least-loaded OAuth credential per `POST /v1/messages`.
 - **Subscription-constrained ingress** (Spec 094) — `x-anthropic-throttle-require-credential-mode: subscription` fails closed with a pre-egress `403`.
+- **Google Vertex lane** (`vertex.py`, `THROTTLE_VERTEX_LANE=1`) — one bucket for all seats (each process mints its own token), model from the path, USD ceiling before each attempt.
 - **Dashboard history** (`history.py`, `ui/signals.py`) — 360-slot, 10 s ring behind the sparklines.
 - **UI** (`ui/routes.py::attach_ui`) — HTMX dashboard at `/ui`; `THROTTLE_UI_TOKEN_FILE` gates non-loopback peers.
 - **Metrics** — process-local `CollectorRegistry` at `/metrics`; health JSON at `/__throttle/health`.
