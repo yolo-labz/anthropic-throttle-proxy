@@ -130,6 +130,7 @@ def _expired_plan_report(plan: dict, now: datetime) -> dict:
 # strings are asserted in the collector tests, so a typo must fail loudly.
 _TEAM_INVALID = "Team seat reading invalid"
 _USER_PROFILE_PATH = "/api/v1/userProfile"
+_SIGN_IN_HOST = "account.xiaomi.com"
 _TEAM_LANE_ID = "mimo:team-owner"
 # The Team B seat's lane id (second Team seat, per-assigned-seat catalog): its
 # own allowance, never summed with the owner seat or the individual plan row.
@@ -445,6 +446,9 @@ def main() -> int:
         # the missing routes (our own constants, never payload data) and let
         # the caller write a fail-closed report instead.
         missing = [k for k in ("profile", "detail", "usage") if k not in observed]
+        # A signed-out profile ends on Xiaomi's sign-in host. Compare the host only:
+        # the full URL can carry tokens and must never reach the report.
+        signed_out = bool(missing) and urlsplit(page.url).hostname == _SIGN_IN_HOST
         profile = None
         if not missing:
             profile = observed["profile"]
@@ -467,7 +471,11 @@ def main() -> int:
                 seat = None
     now = datetime.now(UTC)
     if missing:
-        reason = "console capture missing: " + ",".join(missing)
+        reason = (
+            "signed out: sign in again on browser identity xiaomi"
+            if signed_out
+            else "console capture missing: " + ",".join(missing)
+        )
         result = _fail_closed_report(
             reason, now, team=bool(team_project), team_b=bool(team_b_project)
         )

@@ -403,8 +403,9 @@ def _set_probe_browser_page(monkeypatch, page):
 
 
 class _ScriptedPage:
-    def __init__(self, responses=None):
+    def __init__(self, responses=None, url="https://platform.xiaomimimo.com/console/plan-manage"):
         self.responses = responses or {}
+        self.url = url
 
     def on(self, event, callback):
         self.capture = callback
@@ -803,11 +804,30 @@ def test_probe_explicit_team_read_requires_verified_identity(monkeypatch, capsys
         assert result["lanes"][1]["meters"][0]["current"] == 250
 
 
+_CAPTURE_MISSING = "console capture missing: profile,detail,usage"
+
+
 @pytest.mark.parametrize("team_b", [False, True])
-def test_probe_missing_console_capture_writes_fail_closed_report(monkeypatch, capsys, team_b):
+@pytest.mark.parametrize(
+    "page_url,reason",
+    [
+        ("https://platform.xiaomimimo.com/console/plan-manage", _CAPTURE_MISSING),
+        # Live look 21/12/2026: the signed-out profile sits on this host and path.
+        (
+            "https://account.xiaomi.com/fe/service/login/password?token=synthetic-secret",
+            "signed out: sign in again on browser identity xiaomi",
+        ),
+        # Only the exact host counts, not a look-alike or a return address.
+        ("https://account.xiaomi.com.example/fe/service/login/password", _CAPTURE_MISSING),
+        ("https://platform.xiaomimimo.com/?next=https://account.xiaomi.com/", _CAPTURE_MISSING),
+    ],
+)
+def test_probe_missing_console_capture_writes_fail_closed_report(
+    monkeypatch, capsys, team_b, page_url, reason
+):
     clock = iter([0.0, 0.0, 21.0])
     monkeypatch.setattr(_probe["time"], "monotonic", lambda: next(clock))
-    _set_probe_browser_page(monkeypatch, _ScriptedPage())
+    _set_probe_browser_page(monkeypatch, _ScriptedPage(url=page_url))
     if team_b:
         monkeypatch.setenv("MIMO_TEAM_B_PROJECT_ID", "synthetic-project-b")
         monkeypatch.setenv("MIMO_TEAM_B_EXPECTED_ACCOUNT_ID", "expected-b")
@@ -818,10 +838,8 @@ def test_probe_missing_console_capture_writes_fail_closed_report(monkeypatch, ca
         expected_ids.append("mimo:team-b")
     assert [lane["id"] for lane in result["lanes"]] == expected_ids
     assert all(lane["status"] == "unknown" and "meters" not in lane for lane in result["lanes"])
-    assert all(
-        "console capture missing: profile,detail,usage" in lane["reason"]
-        for lane in result["lanes"]
-    )
+    # An exact match also proves that no page URL, query or token reaches the report.
+    assert {lane["reason"] for lane in result["lanes"]} == {reason}
 
 
 def test_probe_profile_without_user_id_is_identity_error(monkeypatch):
