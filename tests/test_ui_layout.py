@@ -568,3 +568,23 @@ def test_narrow_capacity_reflows_instead_of_panning_fixed_columns():
     )
     assert "table.subs td[data-label]::before" in css
     assert re.search(r"table\.subs \.lane-status\s*\{[^}]*white-space:\s*normal", css)
+
+
+def test_polling_pauses_while_the_tab_is_hidden():
+    """A dashboard left open in a background tab kept swapping `#stats` every 2s.
+
+    Measured 21/12/2026 on a desktop: 366 ms of main-thread CPU per second in
+    that tab's browser process, largely garbage collection.
+    """
+    sources = [
+        *(_ROOT / "src/anthropic_throttle_proxy/ui/templates").rglob("*.html"),
+        _ROOT / "src/anthropic_throttle_proxy/api_capacity.py",
+    ]
+    polls = [
+        trigger
+        for source in sources
+        for trigger in re.findall(r'hx-trigger="([^"]*\bevery \d[^"]*)"', source.read_text())
+    ]
+    assert polls, "no polled region found — did the markup change?"
+    unpaused = [t for t in polls if not re.search(r"every \d+s \[!document\.hidden\]$", t)]
+    assert not unpaused, f"these regions keep polling in a hidden tab: {unpaused}"

@@ -25,7 +25,7 @@ Born out of [anthropics/claude-code#53915](https://github.com/anthropics/claude-
 - **Z.ai Coding Plan quota gates**: parses z.ai JSON error bodies (`1308`/`1316`/`1317`) into local Retry-After windows because z.ai does not send a `Retry-After` header for plan exhaustion. Concurrency pushback (`1302`) still drives AIMD shrink.
 - **OAuth utilization awareness**: Claude Code Max/Pro tokens are gated by 5h-rolling + 7d-weekly windows, reported as `anthropic-ratelimit-unified-*` *utilization* (not remaining counts). The proxy surfaces utilization, **auto-pauses a bearer until reset when a window is already `rejected`** (preempting the 429 + connection-reset storm), and, opt-in via `THROTTLE_UTILIZATION_TARGET`, proactively eases off as you approach the cap.
 - **Burst pacing**: optional minimum gap between dispatches to upstream so 15 simultaneous requests get spaced over the millisecond budget instead of hitting Anthropic at the same instant.
-- **HTMX live dashboard**: small dashboard at `/ui` showing in-flight/queued/served/AIMD state, refreshed by HTMX polling every 2s (server-rendered, no JS modules, no SSE).
+- **HTMX live dashboard**: small dashboard at `/ui` showing in-flight/queued/served/AIMD state, refreshed by HTMX polling every 2s while the tab is visible (server-rendered, no JS modules, no SSE).
 - **Prometheus `/metrics`**: bring your own Grafana.
 - **Dokku-deploy-ready**: Dockerfile + Procfile + app.json + healthcheck endpoints.
 

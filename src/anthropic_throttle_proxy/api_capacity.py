@@ -845,7 +845,8 @@ _PAGE: Final[str] = (
     'crossorigin="anonymous"></script>'
     '</head><body><main><section id="api-capacity" class="table-panel" tabindex="0" '
     'aria-label="API allowance" hx-get="/ui/api-capacity" '
-    'hx-trigger="every 10s" hx-swap="innerHTML">{fragment}</section></main></body></html>'
+    'hx-trigger="every 10s [!document.hidden]" hx-swap="innerHTML">{fragment}</section>'
+    "</main></body></html>"
 )
 
 

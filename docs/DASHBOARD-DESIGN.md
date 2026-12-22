@@ -236,6 +236,10 @@ explicitly exempted from the global `prefers-reduced-motion` kill, because here
 the animation *is* the information: zeroing its duration would delete the
 signal for exactly the users who asked for less motion.
 
+Polling pauses while the tab is hidden (`every 2s [!document.hidden]`), so a
+forgotten background tab costs nothing. A tab you come back to can read "last
+known" until its next poll, at most 2s later for `#stats`.
+
 **What is still not done.** The rail leaves empty space below it at 2560px when
 there are few providers. The single-column fallback (1180–1600px) runs ~1350px
 tall, so a laptop still scrolls for the last panel. Neither breaks the
