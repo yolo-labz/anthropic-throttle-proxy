@@ -364,6 +364,28 @@ Rill acceptance has a separate owner. This publisher preserves the held input an
 Rill. Keep `90-preserve-accepted-rill.conf` unchanged. The existing
 `token-marts-publish.timer` remains the only schedule.
 
+### Local cache retention
+
+Create `publish-retention-pins.json` under the publisher state directory to enable retention.
+Its contents are a JSON array of exact generation names, such as `["lake-01234567"]`. Take
+`publish-live.lock` exclusively and replace the file atomically when a consumer pins or unpins a
+generation. Pin direct local paths before putting them in a notebook, receipt, or runbook. The
+publisher refuses retention on an invalid pin file. The object-store copy is not expired here.
+
+The publisher records a generation for retention only after deep object-store verification,
+mirror verification, and the accepted pointer update. It keeps the accepted pointer, the newest
+12 managed generations, the newest per BRT day for the last seven calendar days, and every
+explicit pin. Before pruning, it checks the source file identity, both manifests, their expected
+members, and open paths. It detaches the mart and mirror directories with their manifests before
+deleting their matching warehouse copy. It does not adopt older unmarked generations or staging
+directories. Audit those separately before retiring them.
+
+Retention results appear under `retention` in the publisher's output. A blocked or skipped
+cleanup does not invalidate a committed publication. If a deletion is interrupted, inspect the
+reported path and any `.retiring-*` siblings before resuming it. Keep the remote generation and
+do not clear the accepted pointer. Remove the pin file under the same lock to disable future
+retirements; already-removed local marts and mirrors can be downloaded by explicit generation.
+
 ### Build, retain and activate the reviewed revision
 
 After the source PR has passed its exact-head checks and merged through `fleet-merge`, build the

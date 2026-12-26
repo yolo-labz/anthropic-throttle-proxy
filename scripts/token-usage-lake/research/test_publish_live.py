@@ -27,6 +27,8 @@ RUN_B = "bbbbbbbb-0000-4000-8000-000000000002"
 
 class PublisherTests(unittest.TestCase):
     def setUp(self):
+        # CI runners use umask 0002; the publisher refuses files that a group can write.
+        self.addCleanup(os.umask, os.umask(0o022))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -146,6 +148,30 @@ class PublisherTests(unittest.TestCase):
             manifest["provenance"]["producer_receipt_sha256"],
         )
         self.assertFalse(list((self.state / "warehouse-modeler").glob(".publish-stage-*")))
+
+    def test_retention_records_only_after_acceptance(self):
+        self.state.mkdir()
+        (self.state / "publish-retention-pins.json").write_text("[]")
+        registry = self.state / "publish-retention-managed.json"
+        publisher.publish(self.settings, dry_run=True)
+        self.assertFalse(registry.exists())
+        with patch.object(publisher.objectstore, "publish", return_value={"verified": False}):
+            with self.assertRaisesRegex(ValueError, "did not verify"):
+                publisher.publish(self.settings)
+        self.assertFalse(registry.exists())
+        self.first_publish()
+        self.assertEqual(set(json.loads(registry.read_text())), {"lake-aaaaaaaa"})
+
+    def test_bad_retention_config_does_not_undo_committed_publication(self):
+        self.state.mkdir()
+        (self.state / "publish-retention-pins.json").write_text("{}")
+        result = publisher.publish(self.settings)
+        self.assertEqual(result["state"], "published")
+        self.assertEqual(result["retention"]["state"], "blocked")
+        self.assertEqual(
+            json.loads((self.state / "publish-state.json").read_text())["generation"],
+            "lake-aaaaaaaa",
+        )
 
     def test_same_run_is_idempotent(self):
         self.first_publish()

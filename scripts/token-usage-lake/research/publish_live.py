@@ -16,6 +16,7 @@ from pathlib import Path
 import duckdb
 import marts
 import objectstore
+import publish_retention
 from publish_snapshot import (
     CHECKPOINT_PARENT,
     FACTS,
@@ -382,7 +383,15 @@ def publish(settings, dry_run=False):
     state.mkdir(parents=True, exist_ok=True)
     with (state / "publish-live.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return publish_locked(settings, dry_run)
+        result = publish_locked(settings, dry_run)
+        if not dry_run and os.path.lexists(state / "publish-retention-pins.json"):
+            try:
+                result["retention"] = publish_retention.prune(state, result, time.time())
+            except (KeyError, OSError, TypeError, ValueError) as error:
+                # Publication is already committed. Report the local cache fault
+                # without turning an accepted generation into a failed publish.
+                result["retention"] = {"state": "blocked", "reason": str(error)}
+        return result
 
 
 def main():
