@@ -449,3 +449,77 @@ async def test_saturation_survives_a_garbage_limiter_snapshot():
     sat = (await _get())["saturation"]
     assert sat["measured"] is False, sat
     assert sat["all_usable_bearers_would_park"] is False, sat
+
+
+# ── readless unknown tokens (26/12): a cancelled request is not capacity ──
+
+
+async def test_readless_unknown_bearer_does_not_keep_exhausted_account_open(monkeypatch):
+    """A cancelled request leaves a readless bearer; it is not a serving account."""
+    monkeypatch.setattr(config, "ACCOUNT_CRED_PATHS", "main:/cred/main.json")
+    monkeypatch.setattr(
+        accounts, "account_snapshot", lambda: [{"label": "main", "bearer_id": "real"}]
+    )
+    config.bearer_state["real"] = {"unified": _unified(status_7d="rejected", util_7d=1.0)}
+    config.bearer_state["cancelled"] = {}
+
+    body = await _get()
+    assert body["allow"] is False, body
+    assert body["state"] == "capped", body
+    assert body["total"] == 1, body
+    assert body["serving"] == 0, body
+    assert body["selected"] is None, body
+    assert body["lane"]["open"] is False, body
+    assert set(body["bearers"]) == {"real"}, body
+
+
+async def test_readless_configured_account_is_kept(monkeypatch):
+    """A configured account that has not served yet still counts."""
+    monkeypatch.setattr(config, "ACCOUNT_CRED_PATHS", "main:/cred/main.json,alt:/cred/alt.json")
+    monkeypatch.setattr(
+        accounts,
+        "account_snapshot",
+        lambda: [
+            {"label": "main", "bearer_id": "real"},
+            {"label": "alt", "bearer_id": "configured"},
+        ],
+    )
+    config.bearer_state["real"] = {"unified": _unified(status_7d="rejected", util_7d=1.0)}
+    config.bearer_state["configured"] = {}
+
+    body = await _get()
+    assert body["allow"] is True, body
+    assert body["total"] == 2, body
+    assert body["bearers"]["configured"]["usable"] is True, body
+
+
+async def test_readless_unknown_bearer_kept_without_account_cred_paths(monkeypatch):
+    """Without a known account list we cannot tell a ghost from a real token."""
+    monkeypatch.setattr(config, "ACCOUNT_CRED_PATHS", "")
+    monkeypatch.setattr(
+        accounts,
+        "account_snapshot",
+        lambda: pytest.fail("account_snapshot must not be called without ACCOUNT_CRED_PATHS"),
+    )
+    config.bearer_state["real"] = {"unified": _unified(status_7d="rejected", util_7d=1.0)}
+    config.bearer_state["cancelled"] = {}
+
+    body = await _get()
+    assert body["allow"] is True, body
+    assert body["total"] == 2, body
+
+
+async def test_readless_unknown_bearer_kept_when_no_bearer_has_a_reading(monkeypatch):
+    """No unified window anywhere: unchanged behaviour, and no snapshot read."""
+    monkeypatch.setattr(config, "ACCOUNT_CRED_PATHS", "main:/cred/main.json")
+    monkeypatch.setattr(
+        accounts,
+        "account_snapshot",
+        lambda: pytest.fail("account_snapshot must not be called with no unified reading"),
+    )
+    config.bearer_state["a"] = {}
+    config.bearer_state["b"] = {}
+
+    body = await _get()
+    assert body["allow"] is True, body
+    assert body["total"] == 2, body

@@ -8751,6 +8751,22 @@ def _lane_saturation(bearers: dict[str, dict], usable: dict[str, bool]) -> dict:
     }
 
 
+def _drop_readless_unknown_bearers(bearers: dict[str, dict]) -> dict[str, dict]:
+    """Exclude readless tokens that are not configured accounts when windows exist."""
+    # A cancelled request leaves a readless bearer_state entry that bearer_usable
+    # counts as usable; next to a 100% account it falsely keeps admission open.
+    # Read account_snapshot only when a bearer meets conditions 1, 3 and 4.
+    if not config.ACCOUNT_CRED_PATHS or not any(v.get("unified") for v in bearers.values()):
+        return bearers
+    readless = {bid for bid, v in bearers.items() if not v.get("unified")}
+    if not readless:
+        return bearers
+    from . import accounts
+
+    known = {acct.get("bearer_id") for acct in accounts.account_snapshot()}
+    return {bid: v for bid, v in bearers.items() if bid in known or bid not in readless}
+
+
 def _admission_bearers() -> dict[str, dict]:
     """Live per-bearer views for admission, excluding the non-answerable slots."""
     bearers: dict[str, dict] = {}
@@ -8765,7 +8781,7 @@ def _admission_bearers() -> dict[str, dict]:
         if lim is not None:
             view["limiter"] = lim.snapshot()
         bearers[bid] = view
-    return bearers
+    return _drop_readless_unknown_bearers(bearers)
 
 
 def _admission_verdict(
