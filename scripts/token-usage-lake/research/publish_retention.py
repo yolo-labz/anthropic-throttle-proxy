@@ -52,6 +52,7 @@ def _members(caches, marker):
     if [source_attrs.st_dev, source_attrs.st_ino, source_attrs.st_size] != marker["source"]:
         raise ValueError("warehouse copy identity changed")
     members = [source]
+    mart_payload = None
     for directory in dirs:
         attrs = _owned(directory, stat.S_ISDIR)
         if directory.is_mount() or attrs.st_dev != directory.parent.stat().st_dev:
@@ -59,11 +60,25 @@ def _members(caches, marker):
         manifest = directory / "manifest.json"
         _owned(manifest, stat.S_ISREG)
         raw = manifest.read_bytes()
-        # Do not rehash the large Parquet or DuckDB files in an hourly retention pass.
-        if sha256(raw).hexdigest() != marker["manifest_sha256"]:
-            raise ValueError("generation manifest changed")
         payload = json.loads(raw)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        if mart_payload is None:
+            if sha256(raw).hexdigest() != marker["manifest_sha256"]:
+                raise ValueError("generation manifest changed")
+            mart_payload = canonical
+        elif canonical != mart_payload:
+            # objectstore.download reformats JSON; compare its content with the pinned mart.
+            raise ValueError("mirror manifest changed")
         files = ["manifest.json", "producer-receipt.json"]
+        pointer = directory / "latest.json"
+        if directory == dirs[0] and os.path.lexists(pointer):
+            # objectstore.publish creates this local pointer only on a new upload.
+            if _document(pointer) != {
+                "run_id": directory.name,
+                "manifest_sha256": sha256(canonical.encode()).hexdigest(),
+            }:
+                raise ValueError("mart upload pointer changed")
+            files.append(pointer.name)
         for table in payload["tables"]:
             if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
                 raise ValueError("unexpected mart name")

@@ -51,9 +51,22 @@ class RetentionTests(unittest.TestCase):
         marts, mirror = (self.root / folder / name for folder in ("marts", "mirror"))
         for dest in (marts, mirror):
             dest.mkdir()
-            (dest / "manifest.json").write_bytes(raw)
+            # objectstore.download writes a formatted JSON document, not the mart's bytes.
+            manifest = (
+                raw if dest == marts else (json.dumps(json.loads(raw), indent=2) + "\n").encode()
+            )
+            (dest / "manifest.json").write_bytes(manifest)
             (dest / "producer-receipt.json").write_bytes(b"receipt")
             (dest / "fact_calls.parquet").write_bytes(b"fact")
+        canonical = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode()
+        (marts / "latest.json").write_text(
+            json.dumps(
+                {
+                    "run_id": name,
+                    "manifest_sha256": sha256(canonical).hexdigest(),
+                }
+            )
+        )
         return name, (source, marts, mirror)
 
     def prune(self):
@@ -87,6 +100,18 @@ class RetentionTests(unittest.TestCase):
         source.rename(source.with_name("original.duckdb"))
         source.symlink_to("original.duckdb")
         self.assertIn("owner-controlled", self.prune()["skipped"][self.expired])
+        self.assertTrue(all(p.exists() for p in self.caches))
+
+    def test_changes_in_mirror_manifest_are_not_cosmetic(self):
+        _, _, mirror = self.caches
+        (mirror / "manifest.json").write_text('{"tables":{"fact_calls":{"unexpected":true}}}')
+        self.assertIn("mirror manifest changed", self.prune()["skipped"][self.expired])
+        self.assertTrue(all(p.exists() for p in self.caches))
+
+    def test_wrong_local_upload_pointer_protects_generation(self):
+        _, marts, _ = self.caches
+        (marts / "latest.json").write_text('{"run_id":"lake-00000002"}')
+        self.assertIn("mart upload pointer changed", self.prune()["skipped"][self.expired])
         self.assertTrue(all(p.exists() for p in self.caches))
 
     def test_failed_second_rename_restores_all_paths(self):
