@@ -1,0 +1,191 @@
+"""Expire only marked, verified local caches while the publisher holds its lock."""
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import stat
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
+
+from snapshots import atomic_json
+
+GENERATION = re.compile(r"lake-[0-9a-f]{8}")
+BRT = timezone(timedelta(hours=-3))
+
+
+def _owned(path, kind):
+    attrs = path.lstat()
+    if not kind(attrs.st_mode) or attrs.st_uid != os.getuid() or attrs.st_mode & 0o022:
+        raise ValueError(f"not an owner-controlled cache path: {path}")
+    return attrs
+
+
+def _document(path):
+    _owned(path, stat.S_ISREG)
+    return json.loads(path.read_bytes())
+
+
+def _day(epoch):
+    return datetime.fromtimestamp(epoch, BRT).date()
+
+
+def _kept(epochs, now):
+    ordered = sorted(epochs, key=lambda g: (epochs[g], g), reverse=True)
+    keep = set(ordered[:12])
+    today = _day(now)
+    daily = set()
+    for generation in ordered:
+        day = _day(epochs[generation])
+        if today - timedelta(days=6) <= day <= today and day not in daily:
+            daily.add(day)
+            keep.add(generation)
+    return keep
+
+
+def _members(caches, marker):
+    source, *dirs = caches
+    source_attrs = _owned(source, stat.S_ISREG)
+    if [source_attrs.st_dev, source_attrs.st_ino, source_attrs.st_size] != marker["source"]:
+        raise ValueError("warehouse copy identity changed")
+    members = [source]
+    for directory in dirs:
+        attrs = _owned(directory, stat.S_ISDIR)
+        if directory.is_mount() or attrs.st_dev != directory.parent.stat().st_dev:
+            raise ValueError("generation directory is a mount")
+        manifest = directory / "manifest.json"
+        _owned(manifest, stat.S_ISREG)
+        raw = manifest.read_bytes()
+        # Do not rehash the large Parquet or DuckDB files in an hourly retention pass.
+        if sha256(raw).hexdigest() != marker["manifest_sha256"]:
+            raise ValueError("generation manifest changed")
+        payload = json.loads(raw)
+        files = ["manifest.json", "producer-receipt.json"]
+        for table in payload["tables"]:
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
+                raise ValueError("unexpected mart name")
+            files.append(table + ".parquet")
+        if {p.name for p in directory.iterdir()} != set(files):
+            raise ValueError("unexpected generation members")
+        members.append(directory)
+        for name in files:
+            path = directory / name
+            _owned(path, stat.S_ISREG)
+            members.append(path)
+    if Path(str(source) + ".wal").exists() or source_attrs.st_nlink != 1:
+        raise ValueError("warehouse copy has a WAL or extra hard links")
+    return members
+
+
+def _open_members(paths):
+    # lsof may exit 1 when only some of the requested files are open. Treat output
+    # as busy with either exit code. A failed or unavailable check blocks deletion.
+    lsof = shutil.which("lsof")
+    if lsof is None or not Path(lsof).is_absolute():
+        raise ValueError("open-file checker is unavailable")
+
+    async def check():
+        process = await asyncio.create_subprocess_exec(
+            lsof,
+            "-w",
+            "-Fpn",
+            "--",
+            *map(str, paths),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(20):
+                out, err = await process.communicate()
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.communicate()
+        if process.returncode not in (0, 1) or err:
+            raise ValueError("open-file check failed")
+        return bool(out)
+
+    return asyncio.run(check())
+
+
+def _retire(caches):
+    # Filesystems cannot rename all three together. Detach both manifests first;
+    # on a rename failure restore the names before deleting a single byte.
+    moved = []
+    try:
+        for path in (*caches[1:], caches[0]):
+            retired = path.with_name(".retiring-" + path.name)
+            if os.path.lexists(retired):
+                raise ValueError(f"pending retirement requires inspection: {retired}")
+            path.rename(retired)
+            moved.append((path, retired))
+    except (OSError, ValueError):
+        for path, retired in reversed(moved):
+            retired.rename(path)
+        raise
+    for _, retired in moved:
+        if retired.is_dir():
+            shutil.rmtree(retired)
+        else:
+            retired.unlink()
+
+
+def prune(state, result, now):
+    """Opt in with publish-retention-pins.json; pre-existing caches stay unmarked."""
+    config = state / "publish-retention-pins.json"
+    if not os.path.lexists(config):
+        return {"state": "disabled"}
+    _owned(state, stat.S_ISDIR)
+    pins = _document(config)
+    if not isinstance(pins, list) or not all(
+        isinstance(g, str) and GENERATION.fullmatch(g) for g in pins
+    ):
+        raise ValueError("retention pins must be a list of generation names")
+    current = _document(state / "publish-state.json")
+    generation = current["generation"]
+    if not GENERATION.fullmatch(generation) or generation != result["generation"]:
+        raise ValueError("accepted pointer changed")
+    warehouse = (state / "warehouse-modeler").resolve(strict=True)
+    marts, mirror = state / "marts", state / "mirror"
+    for path in (warehouse, marts, mirror):
+        _owned(path, stat.S_ISDIR)
+    roots = (warehouse, marts.resolve(), mirror.resolve())
+    if len(set(roots)) != 3 or any(a in b.parents for a in roots for b in roots):
+        raise ValueError("cache roots overlap")
+    registry = state / "publish-retention-managed.json"
+    managed = _document(registry) if os.path.lexists(registry) else {}
+    if not isinstance(managed, dict) or not all(GENERATION.fullmatch(g) for g in managed):
+        raise ValueError("invalid managed generation manifest")
+    if result["state"] == "published" and generation not in managed:
+        source = _owned(warehouse / f"lake-{generation}.duckdb", stat.S_ISREG)
+        managed[generation] = {
+            "epoch": current["published_epoch"],
+            "source": [source.st_dev, source.st_ino, source.st_size],
+            "manifest_sha256": result["manifest_sha256"],
+        }
+        atomic_json(registry, managed)
+    epochs = {g: m["epoch"] for g, m in managed.items()}
+    keep = _kept(epochs, now) | set(pins) | {generation}
+    removed = []
+    skipped = {}
+    # ponytail: examine at most eight old bundles per hourly run. A large legacy
+    # backlog needs its own reviewed retirement list, not a live bulk migration.
+    for old in sorted(epochs.keys() - keep, key=epochs.get, reverse=True)[:8]:
+        caches = (warehouse / f"lake-{old}.duckdb", marts / old, mirror / old)
+        try:
+            if _open_members(_members(caches, managed[old])):
+                skipped[old] = "cache is open"
+                continue
+            _retire(caches)
+        except (KeyError, OSError, ValueError) as exc:
+            skipped[old] = str(exc)
+            continue
+        del managed[old]
+        removed.append(old)
+    if removed:
+        atomic_json(registry, managed)
+    return {"state": "enabled", "removed": removed, "skipped": skipped}

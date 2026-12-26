@@ -50,12 +50,11 @@ in pkgs.stdenvNoCC.mkDerivation {
     filter = path: type:
       type == "directory" || builtins.elem (builtins.baseNameOf path) [
         "publish_live.py" "publish_snapshot.py" "marts.py" "objectstore.py"
-        "snapshots.py" "s3client.py"
+        "snapshots.py" "s3client.py" "publish_retention.py"
       ];
   };
   nativeBuildInputs = [ pkgs.makeWrapper ];
   inherit python;
-  openssh = pkgs.openssh;
   dontBuild = true;
   doInstallCheck = true;
   installPhase = ''
@@ -65,7 +64,7 @@ in pkgs.stdenvNoCC.mkDerivation {
       --add-flags "$out/libexec/publish_live.py" \
       --set TMPDIR /tmp \
       --set DUCKDB_EXTENSION_DIRECTORY "${httpfs}" \
-      --prefix PATH : "$openssh/bin"
+      --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.lsof ]}"
     cat > "$out/share/token-marts-publisher/60-immutable-publisher.conf" <<EOF
     [Service]
     WorkingDirectory=$out/libexec
