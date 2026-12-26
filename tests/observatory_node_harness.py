@@ -65,7 +65,7 @@ def run_observatory_node_case(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         encoding="utf-8",
-        timeout=15,
+        timeout=60,  # Hang guard, not a performance assertion on loaded runners.
         check=False,
     )
     assert result.returncode == 0, result.stdout

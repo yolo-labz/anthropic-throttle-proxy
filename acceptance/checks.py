@@ -127,7 +127,7 @@ async def hang_is_contained(env: Env) -> None:
     for provider in ("alpha", "beta"):
         started = time.monotonic()
         async with env.session.get(
-            env.target.base(provider) + env.target.health_path,
+            env.target.health_url(provider),
             timeout=aiohttp.ClientTimeout(total=2),
         ) as r:
             assert r.status == 200

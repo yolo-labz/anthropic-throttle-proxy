@@ -7,9 +7,27 @@ import pytest
 
 from .checks import Env
 from .mock_provider import MockProvider
-from .targets import Liar, ThrottlerLanes
+from .targets import (
+    BifrostPerProvider,
+    BifrostShared,
+    Liar,
+    LitellmPerProvider,
+    LitellmPerProviderNoRetry,
+    LitellmShared,
+    LitellmSharedNoRetry,
+    ThrottlerLanes,
+)
 
-TARGETS = {"throttler-lanes": ThrottlerLanes, "liar": Liar}
+TARGETS = {
+    "throttler-lanes": ThrottlerLanes,
+    "litellm-shared": LitellmShared,
+    "litellm-shared-noretry": LitellmSharedNoRetry,
+    "litellm-per-provider": LitellmPerProvider,
+    "litellm-per-provider-noretry": LitellmPerProviderNoRetry,
+    "bifrost-shared": BifrostShared,
+    "bifrost-per-provider": BifrostPerProvider,
+    "liar": Liar,
+}
 
 
 async def build(name: str, tmp_path) -> Env:

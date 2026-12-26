@@ -6,84 +6,50 @@ with a method that lies: either the process is gone or it is not.
 
 from __future__ import annotations
 
-import abc
 import asyncio
 import os
-import signal
-import socket
 import sys
 from pathlib import Path
 
-import aiohttp
 from aiohttp import web
 
-REPO = Path(__file__).resolve().parents[1]
+from .base import (
+    GroupedProcessTarget,
+    ProcessTarget,
+    Target,
+    free_fixed_port,
+    free_port,
+)
+from .bifrost import BifrostPerProvider, BifrostShared
+from .litellm import LitellmPerProvider, LitellmPerProviderNoRetry, LitellmShared, LitellmSharedNoRetry
+
+__all__ = [
+    "BifrostPerProvider",
+    "BifrostShared",
+    "GroupedProcessTarget",
+    "Liar",
+    "LitellmPerProvider",
+    "LitellmPerProviderNoRetry",
+    "LitellmShared",
+    "LitellmSharedNoRetry",
+    "ProcessTarget",
+    "Target",
+    "ThrottlerLanes",
+    "free_port",
+    "free_fixed_port",
+]
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-class Target(abc.ABC):
-    """One failure domain per provider. A gateway that runs every provider in one process
-    implements `kill` by killing that process, and the matrix then shows the blast radius."""
-
-    name = "abstract"
-    health_path = "/health"
-
-    @abc.abstractmethod
-    def base(self, provider: str) -> str:
-        """Client base URL for one provider."""
-
-    @abc.abstractmethod
-    async def start(self, upstreams: dict[str, str], limits: dict[str, int], plan: set[str]) -> None:
-        """Start the gateway with these provider upstreams, concurrency bounds and plan-quota providers."""
-
-    @abc.abstractmethod
-    async def kill(self, provider: str) -> None:
-        """SIGKILL the failure domain that serves this provider."""
-
-    @abc.abstractmethod
-    async def restart(self, provider: str) -> None:
-        """Redeploy this provider's failure domain."""
-
-    @abc.abstractmethod
-    async def stop(self) -> None:
-        """Stop every process of the gateway."""
-
-    def pids(self) -> list[int]:
-        """OS pids of every gateway process, for resource checks. Empty means "cannot observe", never "zero"."""
-        return []
-
-    async def wait_ready(self, provider: str, timeout: float = 20.0) -> None:
-        deadline = asyncio.get_running_loop().time() + timeout
-        last = "no attempt"
-        async with aiohttp.ClientSession() as session:
-            while asyncio.get_running_loop().time() <= deadline:
-                try:
-                    probe = session.get(self.base(provider) + self.health_path, timeout=aiohttp.ClientTimeout(total=1))
-                    async with probe as response:
-                        if response.status == 200:
-                            return
-                        last = f"status {response.status}"
-                except (TimeoutError, aiohttp.ClientError) as exc:
-                    last = type(exc).__name__  # not listening yet; reported if the deadline passes
-                await asyncio.sleep(0.1)
-        raise RuntimeError(f"{self.name}: {provider} not ready after {timeout}s (last: {last})")
-
-
-class ThrottlerLanes(Target):
+class ThrottlerLanes(ProcessTarget):
     """Today's engine in today's production topology: one gateway process per provider."""
 
     name = "throttler-lanes"
     health_path = "/__throttle/health"
 
     def __init__(self, workdir: Path) -> None:
+        super().__init__()
         self.workdir = workdir
         self.ports: dict[str, int] = {}
-        self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.envs: dict[str, dict[str, str]] = {}
 
     def base(self, provider: str) -> str:
@@ -136,36 +102,11 @@ class ThrottlerLanes(Target):
         )
         await self.wait_ready(provider)
 
-    def pids(self) -> list[int]:
-        return [proc.pid for proc in self.procs.values() if proc.returncode is None]
-
     async def start(self, upstreams: dict[str, str], limits: dict[str, int], plan: set[str]) -> None:
         for provider, upstream in upstreams.items():
             self.ports[provider] = free_port()
             self.envs[provider] = self._env(provider, upstream, limits.get(provider, 4), provider in plan)
         await asyncio.gather(*(self._spawn(p) for p in upstreams))
-
-    async def kill(self, provider: str) -> None:
-        proc = self.procs[provider]
-        proc.send_signal(signal.SIGKILL)
-        await proc.wait()
-
-    async def restart(self, provider: str) -> None:
-        proc = self.procs[provider]
-        if proc.returncode is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), 10)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
-        await self._spawn(provider)
-
-    async def stop(self) -> None:
-        for proc in self.procs.values():
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
 
 
 class Liar(Target):
