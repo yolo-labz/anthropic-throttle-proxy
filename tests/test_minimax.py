@@ -305,6 +305,29 @@ async def test_gateway_retry_budget_is_finite_and_uses_the_shared_pause(fake_gat
     assert calls[1] - calls[0] >= 0.04
 
 
+async def test_short_cooldown_defers_state_write_but_long_window_persists(tmp_path, monkeypatch):
+    """Short cooldowns update memory without an inline fsync; long ones stay restart-durable."""
+    writes = []
+    real_write = minimax._write_json
+
+    def record_write(path, payload):
+        writes.append(dict(payload["entries"]))
+        real_write(path, payload)
+
+    monkeypatch.setattr(minimax, "_write_json", record_write)
+    state = minimax.PlanState(tmp_path / "state.json")
+    await state.note_response(
+        _FP, "2062", {"retry-after": "0.05"}, status=429, started_at=time.time(), confirmed=False
+    )
+    assert writes == []
+    assert state.entries[_FP]["phase"] == "cooldown"
+    await state.note_response(
+        _FP, "1039", {"retry-after": "3600"}, status=429, started_at=time.time(), confirmed=False
+    )
+    assert len(writes) == 1
+    assert json.loads(state.path.read_text())["entries"][_FP]["code"] == "1039"
+
+
 @pytest.mark.parametrize("code", ["1039", "2062"])
 async def test_headerless_cooldown_is_bounded_not_a_guessed_token_ceiling(
     monkeypatch, tmp_path, code

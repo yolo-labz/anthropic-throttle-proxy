@@ -463,6 +463,7 @@ class PlanState:
     ) -> dict[str, str]:
         now = time.time()
         meta: dict[str, str] = {}
+        persist_inline = True
         previous = self.entries.get(fingerprint)
         if code in _CODES:
             meta["minimax-error-code"] = code
@@ -498,6 +499,10 @@ class PlanState:
                     }
                 )
                 until = max(now + delay, (previous or {}).get("until") or 0)
+                # Short windows live in memory and in the limiter's async Retry-After
+                # state. Awaiting a file+directory fsync here can outlast a short
+                # cooldown itself and stall the retry it is pacing.
+                persist_inline = until - now > config.MAX_HOLD_RETRY_AFTER_S
                 # A later transient updates the shared rate window without erasing
                 # terminal quota evidence or replacing its revalidation generation.
                 if previous and previous["code"] in _TERMINAL:
@@ -518,7 +523,8 @@ class PlanState:
                     existing.note_retry_after(max(0.0, until - now))
                 limiter.require_retry_probe(_PREFIX + fingerprint, block_while_retry=True)
             self._registered.discard(fingerprint)
-            self._dirty = True
+            if persist_inline:
+                self._dirty = True
         elif (
             confirmed
             and 200 <= status < 300
@@ -544,7 +550,8 @@ class PlanState:
                 self.entries.pop(fingerprint)
             self._registered.discard(fingerprint)
             self._dirty = True
-        await self.persist()
+        if persist_inline:
+            await self.persist()
         return meta
 
     def refusal(self, fingerprint: str, now: float) -> web.Response | None:

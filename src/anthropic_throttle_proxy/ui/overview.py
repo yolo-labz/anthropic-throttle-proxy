@@ -38,6 +38,7 @@ SamplesOf = Callable[[Mapping[str, Any], Mapping[str, Any]], Sequence[Sample]]
 
 _CLOSED = frozenset({"rejected", "exhausted", "locked"})
 _BROKEN = frozenset({"refused", "error", "token expired"})
+_NO_BALANCE = "insufficient balance"  # how a prepaid lane reports an empty wallet (DeepSeek)
 _WINDOW_MINS = {"5h": 300.0, "7d": 10080.0}
 _WINDOW_NAMES = {300: "5 hours", 10080: "week", 43200: "month"}
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -159,8 +160,15 @@ def _spare(meter: Mapping[str, Any]) -> bool:
     return bool(meter.get("exhausted_ok"))
 
 
+def _empty_wallet(row: Mapping[str, Any]) -> bool:
+    """A prepaid lane without money is closed: no fault, and no request to pay."""
+    return row.get("status") == "refused" and _NO_BALANCE in str(row.get("detail") or "").lower()
+
+
 def _state(row: Mapping[str, Any], meters: Sequence[dict[str, Any]]) -> str:
     status = row.get("status")
+    if _empty_wallet(row):
+        return "closed"
     if status in _BROKEN:
         return "broken"
     if status in _CLOSED or row.get("closed"):
@@ -273,6 +281,8 @@ def _describe_closed(out, row, meters, now: float) -> None:
     else:
         out["when"] = "Needs attention" if out["state"] == "broken" else "Closed"
         out["detail"] = out["why"] or "no reopening time reported"
+        if _empty_wallet(row):
+            out["detail"] = "its prepaid balance is used up"
 
 
 # ── the page ─────────────────────────────────────────────────────────────────

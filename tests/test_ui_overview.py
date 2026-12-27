@@ -122,6 +122,16 @@ def test_a_refused_login_is_the_only_thing_that_asks_for_attention():
     assert "not current" in stale["attention"][0]
 
 
+def test_an_empty_prepaid_balance_is_closed_and_asks_for_nothing():
+    """DeepSeek ran dry on the first live evening and filled the top of the page with a red box."""
+    detail = "insufficient balance (is_available=false)"
+    board = _board([_row("DeepSeek", status="refused", detail=detail), _row("GLM", _meter(5, 84))])
+    assert board["attention"] == []
+    empty = board["lanes"][-1]
+    assert (empty["state"], empty["when"]) == ("closed", "Closed")
+    assert empty["detail"] == "its prepaid balance is used up"
+
+
 def test_lanes_are_ordered_by_what_happens_next():
     rows = [
         _row("Later", _meter(100, 100)),
