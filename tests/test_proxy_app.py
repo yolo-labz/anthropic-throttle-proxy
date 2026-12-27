@@ -2179,7 +2179,7 @@ async def test_ui_renders_configured_labels_and_persistent_errors(
         "subscriptions:\n"
         "  - {id: codex-c, label: 'GPT Pro <C>', family: openai, emoji: '🧠', lane: 'codex:c'}\n"
     )
-    html = await (await client.get("/ui")).text()
+    html = await (await client.get("/ui/gateway")).text()
     assert html.count("GPT Pro &lt;C&gt;") == 1
     assert "GPT Pro <C>" not in html
     assert "🧠" in html
@@ -2187,7 +2187,7 @@ async def test_ui_renders_configured_labels_and_persistent_errors(
 
     cfg.write_text("subscriptions: 42")
     for _ in range(2):
-        response = await client.get("/ui")
+        response = await client.get("/ui/gateway")
         html = await response.text()
         assert response.status == 200
         assert "Fleet UI configuration error" in html
@@ -2200,7 +2200,7 @@ async def test_ui_renders_config_error_without_any_subscriptions(
     cfg = tmp_path / "fleet-ui.yaml"
     cfg.write_text("subscriptions: 42")
     monkeypatch.setenv("FLEET_UI_CONFIG", str(cfg))
-    response = await client.get("/ui")
+    response = await client.get("/ui/gateway")
     assert response.status == 200
     assert "Fleet UI configuration error" in await response.text()
 
@@ -2239,7 +2239,7 @@ async def test_ui_renders_subscription_lanes_and_publishes_gauges(
     monkeypatch.setenv("FLEET_UI_CONFIG", str(tmp_path / "fleet-ui-empty.yaml"))
     lanes_mod._cache = None
 
-    html = await (await client.get("/ui")).text()
+    html = await (await client.get("/ui/gateway")).text()
     assert "codex:b" in html
     assert "openai" in html  # family, for the diversity invariant
 
@@ -2256,7 +2256,7 @@ async def test_all_empty_columns_are_dropped(client):
     Four of the accounts table's ten columns rendered empty for every account
     on 04/08/2026, which is most of the whitespace that read as broken layout.
     """
-    html = await (await client.get("/ui")).text()
+    html = await (await client.get("/ui/gateway")).text()
     assert "7d S·O" not in html  # no account reports a scoped window here
     assert ">credits<" not in html
 

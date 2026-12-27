@@ -26,8 +26,8 @@ from .runway import _BRT, _hm
 CLOSED_MIN_S = 60.0
 
 
-def closed_until(limiter: dict | None, unified: dict | None, now: float) -> dict[str, str] | None:
-    """``{"at": "13/11 18:00", "in": "10 h 56 min"}`` while the account is closed.
+def closed_until(limiter: dict | None, unified: dict | None, now: float) -> dict[str, Any] | None:
+    """``{"at": "13/11 18:00", "in": "10 h 56 min", "until": epoch}`` while the account is closed.
 
     Closed = the limiter is holding a Retry-After window, or the last unified
     reading said ``rejected`` and its reset is still ahead. The later of the two
@@ -46,7 +46,7 @@ def closed_until(limiter: dict | None, unified: dict | None, now: float) -> dict
     end = max(ends)
     # Retry-After lands a fraction before the epoch it names (17:59:59.5 for 18:00).
     at = datetime.fromtimestamp(round(end / 60) * 60, _BRT).strftime("%d/%m %H:%M")
-    return {"at": at, "in": _hm(end - now)}
+    return {"at": at, "in": _hm(end - now), "until": end}
 
 
 def age_text(age_s: object) -> str | None:

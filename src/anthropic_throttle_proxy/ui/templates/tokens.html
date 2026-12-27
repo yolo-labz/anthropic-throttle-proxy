@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="catppuccin-mocha">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Tokens · Throttler</title>
+  <link rel="icon" href="/ui/static/favicon.svg?v={{ asset_v }}" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/static/style.css?v={{ asset_v }}">
+  <link rel="stylesheet" href="/ui/static/overview.css?v={{ asset_v }}">
+  <script src="https://unpkg.com/htmx.org@1.9.12" integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrxeTUQyRjrOnlCoYta87iKBWq3EsdM2" crossorigin="anonymous"></script>
+</head>
+<body class="ov">
+  <a class="skip" href="#tokens">Skip to the tables</a>
+  <header>
+    <a class="ov-brand" href="/ui"><img src="/ui/static/favicon.svg?v={{ asset_v }}" alt="" width="24" height="24">Throttler</a>
+    {% include "partials/nav.html" %}
+  </header>
+  {# The source is written hourly, so these two tables load once per visit instead of every 30 s:
+     swapping 250 rows in a forgotten tab is what held 17 to 29 GiB (26/12/2026). #}
+  <main id="tokens" tabindex="-1">
+    <h1>Tokens</h1>
+    {% if usage_panel_enabled is defined and usage_panel_enabled() %}
+    <section id="usage" class="table-panel" tabindex="0" aria-label="token usage" hx-get="/ui/usage" hx-trigger="load" hx-target="#usage" hx-swap="innerHTML">
+      <p class="muted">Loading…</p>
+    </section>
+    {% else %}
+    <p class="note">This gateway has no usage report.</p>
+    {% endif %}
+    <section id="cache" class="table-panel" tabindex="0" aria-label="prompt-cache health" hx-get="/ui/cache" hx-trigger="load, every 60s [!document.hidden]" hx-target="#cache" hx-swap="innerHTML">
+      <p class="muted">Loading…</p>
+    </section>
+  </main>
+</body>
+</html>

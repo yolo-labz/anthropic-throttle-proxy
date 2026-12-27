@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="catppuccin-mocha">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Throttler</title>
+  <link rel="icon" href="/ui/static/favicon.svg?v={{ asset_v }}" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/static/style.css?v={{ asset_v }}">
+  <link rel="stylesheet" href="/ui/static/overview.css?v={{ asset_v }}">
+  <script src="https://unpkg.com/htmx.org@1.9.12" integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrxeTUQyRjrOnlCoYta87iKBWq3EsdM2" crossorigin="anonymous"></script>
+</head>
+<body class="ov">
+  <a class="skip" href="#board">Skip to the lanes</a>
+  <header>
+    <a class="ov-brand" href="/ui"><img src="/ui/static/favicon.svg?v={{ asset_v }}" alt="" width="24" height="24">Throttler</a>
+    {% include "partials/nav.html" %}
+  </header>
+  {# Nothing inside #board takes focus, so a swap never steals it. A hidden tab does not poll. #}
+  <main id="board" tabindex="-1" hx-get="/ui/overview" hx-trigger="visibilitychange[!document.hidden] from:document, every 10s [!document.hidden]" hx-swap="innerHTML" hx-vals='{{ {"rev": asset_v} | tojson }}'>
+    {% include "partials/overview.html" %}
+  </main>
+</body>
+</html>

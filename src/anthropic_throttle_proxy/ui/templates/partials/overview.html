@@ -1,0 +1,78 @@
+{# The front page body: the answer, then every lane on one shared 7-day axis. Context: ui/overview.board(). #}
+{% macro graph(lane) %}
+<span class="axis" aria-hidden="true">
+  {% for t in board.ticks %}<i class="tick" style="left: {{ t.x }}%"></i>{% endfor %}
+  {% for b in lane.bars %}<i class="bar {{ b.kind }}{% if lane.soon | default(false) and b.kind == 'open' %} soon{% endif %}" style="left: {{ b.x }}%; width: {{ b.w }}%"></i>{% endfor %}
+  {% if lane.mark is not none %}<i class="reset" style="left: {{ lane.mark }}%"></i>{% endif %}
+</span>
+{% endmacro %}
+<section class="answer" aria-labelledby="answer-title">
+  <div>
+    <h1 id="answer-title">{{ board.title }}</h1>
+    {% if board.facts %}<p>{{ board.facts | join(" ") }}</p>{% endif %}
+  </div>
+  <p class="live"><span>live · {{ board.as_of }}</span><span class="lost">last update {{ board.as_of }}</span></p>
+</section>
+
+{% if board.attention %}
+<section class="attention" aria-labelledby="attention-title">
+  <h2 id="attention-title">Needs attention</h2>
+  <ul>{% for item in board.attention %}<li>{{ item }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if board.lanes %}
+<table class="lanes" role="table">
+  <caption class="sr-only">Subscription lanes: what is left, and when each one runs out or comes back. Times are in Brasília time.</caption>
+  <thead role="rowgroup">
+    <tr role="row">
+      <th role="columnheader" scope="col">Lane</th>
+      <th role="columnheader" scope="col" class="num">Left</th>
+      <th role="columnheader" scope="col" class="days">
+        <span class="sr-only">Next 7 days</span>
+        <span class="axis" aria-hidden="true"><b style="left: 0">Now</b>{% for t in board.ticks %}<b class="{% if t.x < 5 %}crowded{% elif t.x < 11 %}near{% endif %}" style="left: {{ t.x }}%">{{ t.day }} <span>{{ t.date }}</span></b>{% endfor %}</span>
+      </th>
+      <th role="columnheader" scope="col">What happens next</th>
+    </tr>
+  </thead>
+  <tbody role="rowgroup">
+    {% for lane in board.lanes %}
+    <tr role="row" class="{{ lane.state }}{% if lane.soon | default(false) %} soon{% endif %}" data-lane="{{ lane.id }}">
+      <th role="rowheader" scope="row"><span class="dot" aria-hidden="true"></span><span class="lane-name">{{ lane.name }}</span><span class="sr-only">, {{ "open" if lane.state == "open" else "closed" }}</span>{% if lane.sub %}<small>{{ lane.sub }}</small>{% endif %}</th>
+      <td role="cell" class="num">{% if lane.left is not none %}<b>{{ "%.0f" | format(lane.left) }}%</b>{% if lane.window %}<small>of its {{ lane.window }}</small>{% endif %}{% else %}<b class="none">–</b>{% endif %}</td>
+      <td role="cell" class="days">{{ graph(lane) }}</td>
+      <td role="cell" class="next"><span>{{ lane.when }}</span>{% if lane.detail %}<small>{{ lane.detail }}</small>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="legend" aria-hidden="true"><span><i class="key open"></i>open</span><span><i class="key soon"></i>runs out within 12 hours</span><span><i class="key closed"></i>closed</span><span><i class="key again"></i>open again after the reset</span><span><i class="key mark"></i>reset</span></p>
+{% endif %}
+{% if board.silent %}
+<p class="silent">No reading: {% for lane in board.silent %}<span title="{{ lane.why }}">{{ lane.name }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+{% endif %}
+
+<div class="below">
+  {% if board.traffic %}
+  <section aria-labelledby="traffic-title">
+    <h2 id="traffic-title">Through this gateway now</h2>
+    {% if board.upstream %}<p class="note">Requests to {{ board.upstream }}, last hour</p>{% endif %}
+    <dl class="traffic">
+      {% for s in board.traffic %}
+      <div class="{{ s.level }}"><dt>{{ s.label }}</dt><dd>{{ s.value }}</dd><dd class="trace" aria-hidden="true"><svg viewBox="0 0 {{ s.spark.width }} {{ s.spark.height }}" preserveAspectRatio="none"><polyline points="{{ s.spark.points }}"/></svg></dd></div>
+      {% endfor %}
+    </dl>
+  </section>
+  {% endif %}
+  {% if board.models %}
+  <section aria-labelledby="models-title">
+    <h2 id="models-title">Which models did the writing</h2>
+    <p class="note">Output tokens, last 7 days</p>
+    <ol class="models">
+      {% for m in board.models %}
+      <li><span class="model">{{ m.model }}</span><span class="share-bar" aria-hidden="true"><i style="width: {{ m.w }}%"></i></span><span class="num">{{ m.text }}</span><span class="num share">{{ m.share }}%</span></li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endif %}
+</div>

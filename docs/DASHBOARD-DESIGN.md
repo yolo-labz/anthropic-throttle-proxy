@@ -250,3 +250,25 @@ than quietly rounded off.
 screen without scrolling: what is limiting us (hero, 24px, with the measured
 reason), since when (the same line), which subscription still has room (BURN
 column, ranked), and when the binding window reopens (the hero's second fact).
+
+### New front page (26/12/2026)
+
+Three passes improved the old page and Pedro still answered "nothing changed". The page was the
+problem, not its polish: 9 707 px tall on a desktop and 17 846 px on a phone, "CRIT" for 54 hours
+because of one test token, and no row for Kimi and MiniMax, which carried the fleet. One open tab
+held 17 to 29 GiB.
+
+`/ui` now answers one question: **which lanes can work, until when, and when do the others come
+back?** Every lane sits on the same 7-day axis, ordered by what happens next. The headline names
+the next problem, and the tightest stretch ahead ("only DeepSeek stays open"). It has about 300
+elements and swaps one region every 10 s. The usage tables moved to `/ui/tokens` and load once per
+visit. The gateway view and the settings moved to `/ui/gateway`, which fits one screen.
+
+Rules that `tests/test_ui_overview.py` holds:
+
+- A lane without a reading is listed as "no reading", never as open or closed.
+- A run-out time needs a rate. The rate comes from the last 3 hours, or from the average since the
+  last reset, and a short or averaged basis is written next to it.
+- A lane is back when its LAST wall falls, not its first.
+- "Needs attention" holds only what somebody can act on.
+- Colour means open, runs out soon, or closed, and each of them is also written in words.

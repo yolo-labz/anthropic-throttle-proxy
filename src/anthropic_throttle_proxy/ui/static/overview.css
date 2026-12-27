@@ -1,0 +1,131 @@
+/* Front page and Tokens page. Colours are the tokens of style.css, never raw values; every
+   font size is one step of the scale below. Colour means one thing here: open, runs out
+   soon, closed. Each of them is also written in words. */
+.ov {
+  --ov-display: clamp(1.75rem, 1.25rem + 1.5vw, 2.7rem);
+  --ov-figure: 1.6rem;
+  --ov-lead: 1.15rem;
+  --ov-body: 1.05rem;
+  --ov-small: 0.9rem;
+  /* Quieter than the warning on purpose: "open" is the normal case. */
+  --open: color-mix(in srgb, var(--ctp-green) 62%, var(--ctp-base));
+  --soon: var(--ctp-peach);
+  --closed: var(--ctp-red);
+  --line: color-mix(in srgb, var(--ctp-surface1) 55%, transparent);
+  display: block;
+  padding: 0 clamp(1rem, 2.6vw, 3.2rem) 3rem;
+  font-size: var(--ov-body);
+}
+.ov > header { padding: 0.9rem 0; gap: 0.5rem 2rem; justify-content: flex-start; border-bottom: 1px solid var(--line); }
+.ov > main { display: block; container: page / inline-size; }
+.ov > main:focus { outline: none; }
+.ov :focus-visible { outline: 2px solid var(--ctp-teal); outline-offset: 3px; border-radius: var(--radius-sm); }
+.ov .skip { position: absolute; left: -100vw; top: 0.5rem; padding: 0.5rem 0.9rem; background: var(--ctp-surface0); color: var(--ctp-text); z-index: 2; }
+.ov .skip:focus { left: 1rem; }
+.ov-brand { display: inline-flex; align-items: center; gap: 0.6rem; min-height: 2rem; color: var(--ctp-teal); font-family: var(--mono); font-size: var(--ov-lead); font-weight: 650; letter-spacing: -0.02em; text-decoration: none; }
+.ov .site-nav a { font-size: var(--ov-body); }
+.ov h1 { margin: 0; font-size: var(--ov-display); font-weight: 650; line-height: 1.12; letter-spacing: -0.025em; text-wrap: balance; }
+.ov h2 { margin: 0; font-family: var(--sans); font-size: var(--ov-lead); font-weight: 600; letter-spacing: -0.005em; color: var(--ctp-text); }
+.ov small, .ov .note, .legend, .silent { font-size: var(--ov-small); color: var(--ctp-subtext0); }
+.ov .note { margin: 0.15rem 0 0; }
+.ov .num { font-family: var(--mono); text-align: right; }
+#tokens > h1 { margin: clamp(1.4rem, 3cqi, 2.6rem) 0 1.2rem; }
+#tokens > section { margin-top: 1.2rem; }
+
+/* ── the answer ─────────────────────────────────────────────────────── */
+.answer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.8rem 2rem; padding: clamp(1.3rem, 2.4cqi, 2.1rem) 0 0; }
+.answer p { margin: 0.7rem 0 0; max-width: 110ch; font-size: var(--ov-lead); line-height: 1.5; color: var(--ctp-subtext1); text-wrap: pretty; }
+/* A swap replaces this stamp every 10 s and restarts its clock. When the swaps stop, the
+   clock runs out and the stamp says so, with no script. */
+.answer .live { display: grid; margin: 0.35rem 0 0; font-family: var(--mono); font-size: var(--ov-small); color: var(--ctp-subtext0); }
+.live span { grid-area: 1 / 1; justify-self: end; animation: ov-fresh 35s steps(1, end) forwards; }
+.live .lost { visibility: hidden; color: var(--soon); animation-name: ov-lost; }
+@keyframes ov-fresh { 0%, 99% { visibility: visible; } 100% { visibility: hidden; } }
+@keyframes ov-lost { 0%, 99% { visibility: hidden; } 100% { visibility: visible; } }
+@media (prefers-reduced-motion: reduce) {
+  /* The duration is the information here; nothing moves. */
+  .live span, .live .lost { animation-duration: 35s !important; }
+}
+.attention { margin-top: 1.4rem; padding: 0.9rem 1.1rem; border: 1px solid color-mix(in srgb, var(--closed) 45%, transparent); border-radius: var(--radius); }
+.attention h2 { color: var(--closed); }
+.attention ul { margin: 0.35rem 0 0; padding-left: 1.1rem; }
+
+/* ── lanes on one 7-day axis ────────────────────────────────────────── */
+.lanes, .lanes thead, .lanes tbody { display: block; width: 100%; }
+.lanes { margin-top: clamp(1.3rem, 2.6cqi, 2.2rem); }
+.lanes tr { display: grid; grid-template-columns: minmax(9rem, 13rem) 7rem minmax(14rem, 1fr) minmax(18rem, 27rem); column-gap: clamp(1rem, 2cqi, 2.4rem); align-items: center; }
+.lanes th, .lanes td { padding: 0; text-align: left; font-weight: 400; min-width: 0; }
+.lanes .num { text-align: right; }
+.lanes thead .num { font-family: var(--sans); }
+.lanes thead tr { min-height: 2.1rem; font-size: var(--ov-small); color: var(--ctp-subtext0); }
+.lanes tbody tr { min-height: 3.95rem; border-top: 1px solid var(--line); }
+.lanes tbody tr:last-child { border-bottom: 1px solid var(--line); }
+.lanes small { display: block; margin-top: 0.1rem; }
+.dot { display: inline-block; width: 0.62rem; height: 0.62rem; margin-right: 0.65rem; border: 2px solid var(--open); border-radius: 50%; background: var(--open); }
+.lanes .soon .dot { border-color: var(--soon); background: var(--soon); }
+.lanes :is(.closed, .broken) .dot { border-color: var(--closed); background: transparent; }
+.lane-name { font-size: var(--ov-lead); font-weight: 600; }
+.lanes tbody th small { padding-left: 1.27rem; }
+.lanes td b { font-size: var(--ov-figure); font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; }
+.lanes td.num small { font-family: var(--sans); }
+.lanes :is(.closed, .broken) td b, .lanes td b.none { color: var(--ctp-subtext0); }
+.lanes .closed .next > span, .lanes .broken .next > span { color: var(--ctp-subtext1); }
+.lanes .soon .next > span { color: var(--soon); }
+.lanes .days { align-self: stretch; }
+.axis { position: relative; display: block; height: 100%; min-height: 1.5rem; }
+.axis > * { position: absolute; }
+.axis .tick { inset-block: 0; width: 1px; background: var(--line); }
+.axis .bar { top: 50%; height: 1.15rem; transform: translateY(-50%); border-radius: 3px; border-right: 2px solid transparent; background-clip: padding-box; }
+.bar.open, .key.open { background-color: var(--open); }
+.bar.open.soon, .key.soon { background-color: var(--soon); }
+.bar.again, .key.again { background-color: color-mix(in srgb, var(--ctp-green) 19%, transparent); }
+.axis .bar.closed, .key.closed { border: 1px dashed color-mix(in srgb, var(--closed) 60%, transparent); }
+.axis .bar.closed { margin-right: 2px; }
+.axis .reset { top: 50%; width: 2px; height: 1.9rem; transform: translate(-1px, -50%); background: var(--ctp-text); }
+.axis b { bottom: 0.3rem; padding-left: 0.4rem; font-weight: 400; white-space: nowrap; }
+.axis b:first-child { padding-left: 0; color: var(--ctp-text); }
+.axis b.crowded { visibility: hidden; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1.4rem; margin: 0.8rem 0 0; }
+.legend span { display: inline-flex; align-items: center; gap: 0.5rem; }
+.key { width: 1.5rem; height: 0.7rem; border-radius: 2px; }
+.key.mark { width: 2px; height: 1rem; background: var(--ctp-text); }
+.silent { margin: 0.5rem 0 0; }
+
+/* ── below the board ────────────────────────────────────────────────── */
+.below { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 2.4rem clamp(2rem, 5cqi, 5rem); margin-top: clamp(1.8rem, 3cqi, 2.6rem); }
+.traffic { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 1.4rem 1.8rem; margin: 1rem 0 0; }
+.traffic dt { font-size: var(--ov-small); color: var(--ctp-subtext0); }
+.traffic dd { margin: 0.1rem 0 0; font-family: var(--mono); font-size: var(--ov-figure); letter-spacing: -0.03em; }
+.traffic .warn dd:not(.trace) { color: var(--soon); }
+.traffic .crit dd:not(.trace) { color: var(--closed); }
+.trace svg { display: block; width: 100%; height: 2.2rem; }
+.trace polyline { fill: none; stroke: var(--ctp-overlay1); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.models { margin: 1rem 0 0; padding: 0; list-style: none; }
+.models li { display: grid; grid-template-columns: minmax(8rem, 12rem) minmax(4rem, 1fr) 4.6rem 3rem; gap: 1rem; align-items: center; min-height: 2.15rem; }
+.model { font-family: var(--mono); font-size: var(--ov-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.models .num { font-size: var(--ov-small); }
+.models .share { color: var(--ctp-subtext0); }
+.models .share-bar { height: 0.62rem; border-radius: 2px; background: color-mix(in srgb, var(--ctp-surface0) 60%, transparent); }
+.models .share-bar i { display: block; height: 100%; border-radius: inherit; background: var(--ctp-subtext0); }
+
+/* ── narrow: each lane becomes three lines on the same axis ──────────── */
+@container page (width < 60rem) {
+  .lanes tr { grid-template: "lane left" auto "days days" 2.1rem "next next" auto / 1fr auto; row-gap: 0.25rem; }
+  .lanes tbody tr { padding: 0.95rem 0; }
+  .lanes thead tr { grid-template: "days" 1.6rem / 1fr; min-height: 0; }
+  .lanes thead th:not(.days) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .lanes tbody th { grid-area: lane; }
+  .lanes td.num { grid-area: left; }
+  .lanes .days { grid-area: days; }
+  .lanes .next { grid-area: next; }
+  .lanes td.num small { display: inline; margin-left: 0.4rem; }
+  .axis b span { display: none; }
+  .axis b.near { visibility: hidden; }
+  .live span { justify-self: start; }
+  .answer { display: block; }
+}
+@media (width < 30rem) {
+  .ov .site-nav a { padding: 0 0.55rem; font-size: var(--ov-small); }
+  .ov > header { gap: 0.3rem 0; }
+  .ov .site-nav { margin-left: -0.55rem; }
+}

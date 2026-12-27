@@ -277,10 +277,10 @@ async def test_cache_reloads_when_the_file_changes(tmp_path, monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_dashboard_section_only_when_enabled(enabled) -> None:
+def test_tokens_page_section_only_when_enabled(enabled) -> None:
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(_TEMPLATES)), autoescape=True)
     env.globals["usage_panel_enabled"] = lambda: enabled
-    src = env.get_template("dashboard.html").render(asset_v="t", central_url="(direct)")
+    src = env.get_template("tokens.html").render(asset_v="t")
     assert ('id="usage"' in src) is enabled
 
 

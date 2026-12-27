@@ -157,6 +157,10 @@ header {
 }
 .brand .role { font-family: var(--mono); font-size: var(--fs-meta); color: var(--muted); }
 .config { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.site-nav { display: flex; flex-wrap: wrap; gap: 0.2rem; }
+.site-nav a { display: inline-flex; align-items: center; min-height: 2rem; padding: 0 0.8rem; border-radius: var(--radius-sm); color: var(--ctp-subtext1); font-size: var(--fs-body); text-decoration: none; }
+.site-nav a:hover { color: var(--ctp-text); background: color-mix(in srgb, var(--ctp-surface0) 55%, transparent); }
+.site-nav a[aria-current="page"] { color: var(--ctp-text); background: var(--ctp-surface0); }
 .badge {
   font-family: var(--mono);
   font-size: var(--fs-meta);

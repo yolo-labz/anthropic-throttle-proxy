@@ -1,0 +1,6 @@
+{# The one navigation of the UI. `page` names the current entry. #}
+<nav class="site-nav" aria-label="Throttler">
+  {% for key, href, label in [("overview", "/ui", "Overview"), ("tokens", "/ui/tokens", "Tokens"), ("gateway", "/ui/gateway", "Gateway"), ("observatory", "/ui/observatory", "Observatory")] %}
+  <a href="{{ href }}"{% if page | default("") == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>

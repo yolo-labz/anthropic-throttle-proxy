@@ -62,8 +62,10 @@ from . import observatory_investigate as investigation
 from . import observatory_latency as latency
 from . import observatory_replay as replay
 from . import observatory_runtime_inputs as runtime_inputs
+from . import overview as _overview
 from . import runway as _runway
 from . import signals as _signals
+from . import usage as _usage
 from .observatory_compare_geometry import build_comparison_geometry
 from .observatory_flow_geometry import build_flow_geometry
 from .observatory_latency_geometry import build_latency_geometry
@@ -782,6 +784,7 @@ def _window_meter(label: str, window: dict | None) -> dict:
         "pct": window.get("pct"),
         "reset_in": window.get("reset_in") or "",
         "rejected": bool(window.get("rejected")),
+        "resets_at": window.get("reset"),
     }
     if window.get("reset"):
         # Server-local wall clock, DD/MM HH:mm.
@@ -961,6 +964,7 @@ def _lane_meters(lane: dict[str, Any]) -> list[dict]:
             "remaining": m.get("remaining"),
             "allowance": m.get("allowance"),
             "balance_total": m.get("balance_total"),
+            "entitlement": m.get("entitlement"),
         }
         for m in lane.get("meters") or []
     ]
@@ -1383,8 +1387,11 @@ async def _collect_view(*, project: bool = True, source: str | None = None) -> d
     # (panel hides) rather than a 500.
     fleet_view = _cached_fleet(now)
     copilot_view = _cached_copilot(now)
+    # A token that belongs to no account and never completed a request is not a lane: one test
+    # token kept this page on CRIT for 54 h (26/12/2026). Alone it still counts.
+    lanes_seen = [b for b in bearers if b["account"] or b["served"]] or bearers
     status = _compute_status(
-        bearers,
+        lanes_seen,
         _proxy.QUEUE_MODE,
         now,
         credential_verdicts={b["bearer_id"]: b.get("credential") for b in bearers},
@@ -1473,10 +1480,53 @@ async def _collect_view(*, project: bool = True, source: str | None = None) -> d
     return projected
 
 
+def _lane_samples(row: Mapping[str, Any], meter: Mapping[str, Any]) -> list[_overview.Sample]:
+    """The recorded readings behind one meter: Claude's own series, or the lane report's."""
+    label = meter.get("label")
+    if row.get("family") == "anthropic":
+        bearer = row.get("bearer_id") or ""
+        return _proxy._WEEK_SAMPLES.samples(bearer) if label == "7d" else []
+    return _overview.LANE_SAMPLES.samples(f"{row.get('id')}:{label}")
+
+
+async def _overview_context() -> dict[str, Any]:
+    view = await _collect_view()
+    path = _usage.summary_path()
+    summary = (await asyncio.to_thread(_usage._read, path))[0] if path else None
+    board = _overview.board(view, _lane_samples, summary, time.time())
+    for row in board["models"]:
+        row["text"] = _usage.compact(row["n"])
+    return {"board": board, "asset_v": _ASSET_V, "page": "overview"}
+
+
+async def overview(request: web.Request) -> web.StreamResponse:
+    """GET /ui — the front page: every lane on one 7-day axis."""
+    if "source" in request.query:  # bookmarks of the old page's workload picker
+        raise web.HTTPFound(request.rel_url.with_path("/ui/gateway", keep_query=True))
+    return aiohttp_jinja2.render_template("overview.html", request, await _overview_context())
+
+
+async def overview_partial(request: web.Request) -> web.Response:
+    """GET /ui/overview — the polled body; a tab from an older build is told to reload."""
+    response = aiohttp_jinja2.render_template(
+        "partials/overview.html", request, await _overview_context()
+    )
+    if request.query.get("rev", _ASSET_V) != _ASSET_V:
+        response.headers["HX-Refresh"] = "true"
+    return response
+
+
+async def tokens(request: web.Request) -> web.Response:
+    """GET /ui/tokens — the usage and cache tables, on their own page."""
+    return aiohttp_jinja2.render_template(
+        "tokens.html", request, {"asset_v": _ASSET_V, "page": "tokens"}
+    )
+
+
 async def index(
     request: web.Request,
 ) -> web.Response:
-    """GET /ui — render the full HTMX dashboard page."""
+    """GET /ui/gateway — the gateway's own traffic, routing and settings."""
     return aiohttp_jinja2.render_template(
         "dashboard.html",
         request,
@@ -1744,6 +1794,8 @@ async def _history_sample_loop() -> None:
                 inflight=_counter("inflight"),
                 cap=_live_cap(),
             )
+            now = time.time()
+            _overview.observe(_lanes.view(now)["lanes"], now)
             # Off the event loop: the ring is small and the write is atomic.
             await asyncio.to_thread(_history.persist)
         # A sparkline must never take the proxy down, but the catch stays
@@ -1906,7 +1958,10 @@ def attach_ui(app: web.Application) -> None:
     )
     # Every dynamic /ui route goes through the opt-in gate (ui/auth.py); the
     # static assets stay open so the sign-in page can be styled.
-    app.router.add_get("/ui", _auth.guard(index))
+    app.router.add_get("/ui", _auth.guard(overview))
+    app.router.add_get("/ui/overview", _auth.guard(overview_partial))
+    app.router.add_get("/ui/tokens", _auth.guard(tokens))
+    app.router.add_get("/ui/gateway", _auth.guard(index))
     app.router.add_get("/ui/stats", _auth.guard(stats_partial))
     app.router.add_get("/ui/config", _auth.guard(config_form))
     app.router.add_post("/ui/config", _auth.guard(config_set))

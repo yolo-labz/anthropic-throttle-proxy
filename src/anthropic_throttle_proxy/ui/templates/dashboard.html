@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{{ 'Throttler' if show_local | default(true) else 'Throttler · Subscription capacity' }}</title>
+  <title>{{ 'Throttler · Gateway' if show_local | default(true) else 'Throttler · Subscription capacity' }}</title>
   <link rel="icon" href="/ui/static/favicon.svg?v={{ asset_v }}" type="image/svg+xml">
   <link rel="stylesheet" href="/ui/static/style.css?v={{ asset_v }}">
   <script src="https://unpkg.com/htmx.org@1.9.12" integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrxeTUQyRjrOnlCoYta87iKBWq3EsdM2" crossorigin="anonymous"></script>
@@ -20,8 +20,8 @@
         <span class="role">direct upstream</span>
       {% endif %}
     </div>
+    {% set page = "gateway" %}{% include "partials/nav.html" %}
     <div class="config">
-      <a href="/ui/observatory">Provider Observatory</a>
       {# Outside #stats so polling refreshes the data, not the view preference. #}
       <label class="detail-toggle"><input id="show-details" type="checkbox" aria-controls="stats"> show details</label>
       {% if show_local | default(true) %}
@@ -47,9 +47,9 @@
     {% if workload_choices | default([]) %}
     <nav class="workload-picker" aria-label="Throughput source (display only)">
       <span>Throughput source:</span>
-      <a href="/ui?source=local"{% if not workload_label | default('') %} aria-current="page"{% endif %}>local</a>
+      <a href="/ui/gateway?source=local"{% if not workload_label | default('') %} aria-current="page"{% endif %}>local</a>
       {% for name in workload_choices %}
-      <a href="/ui?source={{ name | urlencode }}"{% if workload_label | default('') == name %} aria-current="page"{% endif %}>{{ name }}</a>
+      <a href="/ui/gateway?source={{ name | urlencode }}"{% if workload_label | default('') == name %} aria-current="page"{% endif %}>{{ name }}</a>
       {% endfor %}
       <span class="muted">display only · not inference routing</span>
     </nav>
@@ -81,19 +81,6 @@
       <p class="muted">Loading…</p>
     </section>
     {% endif %}
-
-    {# Token usage by provider/model/pane (spec 380) — only when THROTTLE_USAGE_SUMMARY_PATH is set. #}
-    {% if usage_panel_enabled is defined and usage_panel_enabled() %}
-    <section id="usage" class="table-panel" tabindex="0" aria-label="token usage" hx-get="/ui/usage" hx-trigger="load, every 30s [!document.hidden]" hx-target="#usage" hx-swap="innerHTML">
-      <p class="muted">Loading…</p>
-    </section>
-    {% endif %}
-
-    {# Live prompt-cache health, this process only (spec 381). #}
-    <section id="cache" class="table-panel" tabindex="0" aria-label="prompt-cache health" hx-get="/ui/cache" hx-trigger="load, every 10s [!document.hidden]" hx-target="#cache" hx-swap="innerHTML">
-      <p class="muted">Loading…</p>
-    </section>
-
   </main>
 
   <div class="bottom-bar">

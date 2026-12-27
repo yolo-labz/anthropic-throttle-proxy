@@ -543,9 +543,9 @@ def test_dashboard_navigation_uses_the_contrast_checked_accent():
 
 def test_polled_table_panels_scroll_without_moving_the_page():
     """The named, focusable scroller must survive the HTMX innerHTML swap."""
-    dashboard = _DASH.read_text()
+    pages = _DASH.read_text() + (_DASH.parent / "tokens.html").read_text()
     for panel in ("projects", "consumers", "api-capacity", "usage", "cache"):
-        tag = re.search(rf'<section[^>]*id="{panel}"[^>]*>', dashboard).group()
+        tag = re.search(rf'<section[^>]*id="{panel}"[^>]*>', pages).group()
         assert 'class="table-panel"' in tag and 'tabindex="0"' in tag
         assert 'aria-label="' in tag and 'hx-swap="innerHTML"' in tag
     assert re.search(r"\.table-panel\s*\{[^}]*overflow-x:\s*auto", _css())

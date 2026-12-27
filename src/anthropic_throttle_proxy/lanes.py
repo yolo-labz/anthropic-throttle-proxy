@@ -50,6 +50,7 @@ _FAMILY = {
     "groq": "openai",
     "deepinfra": "chinese-frontier",
     "kimi": "chinese-frontier",
+    "minimax": "chinese-frontier",
     # Z.AI/GLM and DeepSeek are one review family with Kimi/Qwen: a
     # Chinese-frontier generator may not be reviewed by another one.
     "zai": "chinese-frontier",
@@ -68,7 +69,10 @@ _PROVIDER = {
     "groq": ("🚀", "Groq"),
     "deepinfra": ("🌙", "DeepInfra"),
     "kimi": ("🌙", "Kimi"),
+    "minimax": ("🌊", "MiniMax"),
 }
+
+_WINDOW_METERED = frozenset({"codex", "zai", "mimo", "kimi", "minimax"})
 
 # Price suffix per billing cycle. An unknown cycle renders no suffix rather
 # than guessing a cadence (python:S3358 keeps the nested ternary out of here).
@@ -363,7 +367,7 @@ def _lane_meters(lane: dict[str, Any], kind: str, now: float) -> list[dict[str, 
     balance, so that is the fallback and it is checked last — a window-metered
     lane keeps its windows.
     """
-    meters = _window_meters(lane) if kind in {"codex", "zai", "mimo"} else []
+    meters = _window_meters(lane) if kind in _WINDOW_METERED else []
     if kind == "copilot":
         meters = _copilot_meters(lane)
     if not meters:

@@ -47,5 +47,5 @@ def test_dashboard_has_one_native_observatory_header_link(show_local):
     assert len(parsed.links) == 1, "expected one /ui/observatory link"
     in_header, attrs, text = parsed.links[0]
     assert in_header
-    assert " ".join("".join(text).split()) == "Provider Observatory"
+    assert " ".join("".join(text).split()) == "Observatory"
     assert {"hidden", "aria-hidden", "aria-label", "role", "target", "tabindex"}.isdisjoint(attrs)

@@ -46,7 +46,7 @@ Single-process aiohttp app, wired in `proxy.py::main()`. One line per part; the 
 - **Subscription-constrained ingress** (Spec 094) — `x-anthropic-throttle-require-credential-mode: subscription` fails closed with a pre-egress `403`.
 - **Google Vertex lane** (`vertex.py`, `THROTTLE_VERTEX_LANE=1`) — one bucket for all seats (each process mints its own token), model from the path, USD ceiling before each attempt.
 - **Dashboard history** (`history.py`, `ui/signals.py`) — 360-slot, 10 s ring behind the sparklines.
-- **UI** (`ui/routes.py::attach_ui`) — HTMX dashboard at `/ui`; `THROTTLE_UI_TOKEN_FILE` gates non-loopback peers.
+- **UI** (`ui/routes.py::attach_ui`) — `/ui` is the lane board (`ui/overview.py`, pure functions), `/ui/tokens` the usage tables, `/ui/gateway` the gateway view and settings; `THROTTLE_UI_TOKEN_FILE` gates non-loopback peers.
 - **Metrics** — process-local `CollectorRegistry` at `/metrics`; health JSON at `/__throttle/health`.
 
 Distribution and entry: `throttler-gateway` (`python -m throttler_gateway`); ingress: `throttler-ingress`. Legacy commands, `anthropic_throttle_proxy` imports, wire contracts and state stay compatible.

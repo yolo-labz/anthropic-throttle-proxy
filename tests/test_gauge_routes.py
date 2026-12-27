@@ -97,7 +97,7 @@ async def test_desktop_producer_renders_independent_weekly_remaining(ui, tmp_pat
         ),
     )
     monkeypatch.setenv("THROTTLE_MIMO_DESKTOP_REPORT", str(path))
-    for route in ("/ui", "/ui/stats?source=mimo"):
+    for route in ("/ui/gateway", "/ui/stats?source=mimo"):
         response = await client.get(route)
         assert response.status == 200
         html = await response.text()
@@ -156,7 +156,7 @@ async def test_bad_workload_cannot_narrow_or_replace_combined_throughput(ui, cha
 async def test_unknown_arc_is_accessibly_unknown_not_zero(ui, monkeypatch):
     client, _, _ = ui
     monkeypatch.setattr(output_usage, "_cache", None)
-    response = await client.get("/ui?source=local")
+    response = await client.get("/ui/gateway?source=local")
     html = await response.text()
     gauge = Gauge()
     gauge.feed(html)
@@ -183,10 +183,10 @@ async def test_partial_keeps_revision_reload_and_default_view_policy(ui, monkeyp
     assert "HX-Refresh" not in response.headers
     config = {"subscriptions": [], "defaults": {"workload": "mimo"}}
     monkeypatch.setattr(fleet_ui_config, "load", lambda: config)
-    response = await client.get("/ui?source=local")
+    response = await client.get("/ui/gateway?source=local")
     assert "Combined output throughput" in await response.text()
     assert config["defaults"]["workload"] == "mimo"  # per-tab choice never writes policy
-    response = await client.get("/ui")
+    response = await client.get("/ui/gateway")
     assert "Combined output throughput" in await response.text()
 
 
@@ -229,7 +229,7 @@ async def test_hidden_primary_does_not_hide_the_combined_gauge(ui, monkeypatch):
         "load",
         lambda: {"subscriptions": [], "defaults": {"show_primary": False, "workload": "mimo"}},
     )
-    for route in ("/ui", "/ui/stats?source=mimo"):
+    for route in ("/ui/gateway", "/ui/stats?source=mimo"):
         html = await (await client.get(route)).text()
         assert '<span class="tps-num">30</span>' in html
         assert "Partial coverage" in html
@@ -322,7 +322,7 @@ async def test_consumer_panel_is_in_ui_only_when_enabled(ui, monkeypatch):
 
     client, _, _ = ui
     monkeypatch.delenv(consumers.ENV, raising=False)
-    assert 'hx-get="/ui/consumers"' not in await (await client.get("/ui")).text()
+    assert 'hx-get="/ui/consumers"' not in await (await client.get("/ui/gateway")).text()
     monkeypatch.setenv(consumers.ENV, "1")
-    page = await (await client.get("/ui")).text()
+    page = await (await client.get("/ui/gateway")).text()
     assert 'id="consumers"' in page and 'hx-get="/ui/consumers"' in page
