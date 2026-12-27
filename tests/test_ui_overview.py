@@ -342,3 +342,18 @@ async def test_a_token_without_an_account_or_a_reply_does_not_raise_the_alarm(mo
     assert (await routes._collect_view())["status"]["level"] != "crit"
     monkeypatch.setattr(proxy, "bearer_state", {"test": refused})
     assert (await routes._collect_view())["status"]["level"] == "crit"
+
+
+def test_every_page_has_ordered_headings_and_named_columns():
+    """axe on the first build: a level skipped on /ui/tokens, an empty column on /ui/gateway."""
+    templates = _UI / "templates"
+    usage = (templates / "partials/usage.html").read_text(encoding="utf-8")
+    assert "<h2" in usage and "<h3" not in usage  # the page above it has only an h1
+    for page in templates.rglob("*.html"):
+        assert not re.search(r"<th[^>]*>\s*</th>", page.read_text(encoding="utf-8")), page.name
+
+
+def test_the_model_list_fits_a_320_px_screen():
+    """Its columns need 22.6rem side by side; a small phone has 18rem."""
+    narrow = _CSS[_CSS.index("@media (width < 30rem)") :]
+    assert re.search(r"\.models li \{ grid-template-columns: minmax\(0, 1fr\)", narrow)

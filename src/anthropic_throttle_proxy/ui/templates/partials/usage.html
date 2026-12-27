@@ -13,7 +13,7 @@
 {% endmacro %}
 {% macro cell(c) %}<td class="num" title="{% if c.value is not none %}{{ c.value }}{% endif %}{% if c.unknown %} · {{ c.unknown }} row(s) unknown{% endif %}">{% if c.value is none %}<span class="muted">unknown</span>{% else %}{% if c.unknown %}≥ {% endif %}{{ c.text }}{% endif %}</td>{% endmacro %}
 {% macro section(title, sec, cols) %}
-  <h3 class="usage-title">{{ title }}</h3>
+  <h2 class="usage-title">{{ title }}</h2>
   <table class="usage-table">
     <thead>
       <tr><th scope="col">provider</th><th scope="col">model</th><th scope="col">pane</th>
