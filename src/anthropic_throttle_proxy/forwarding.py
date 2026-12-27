@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from aiohttp import web
 
-from . import account_pool, config, prospective_runtime, usage_ledger
+from . import account_pool, config, prospective_runtime, reserve_observer, usage_ledger
 from . import minimax as _minimax
 from .capability import record_loaded_module
 from .config import log
@@ -583,6 +583,7 @@ async def _forward_once(
                     pool_ticket = account_pool.BALANCER.begin(_bearer_id(headers))
                 pool_usage = None
                 try:
+                    reserve_observer.observe(request, headers)
                     usage_ledger.note_physical_attempt(request)
                     async with session.request(
                         request.method,

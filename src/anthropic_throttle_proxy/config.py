@@ -2,8 +2,8 @@
 
 Everything the proxy reads from the environment lives here, along with the
 shared ``state`` dict and the per-bearer registries that the Prometheus
-collectors and the dashboard read. Importing this module has no side effects
-beyond reading ``os.environ`` once at import time.
+collectors and the dashboard read. Settings are read once at import time;
+an invalid Claude reserve mode emits one startup warning.
 
 Tunables that are monkeypatched by the test-suite (``UTILIZATION_TARGET``) are
 intentionally NOT here — they
@@ -19,6 +19,7 @@ import os
 import sys
 
 from . import points as _points
+from . import project_share as _project_share
 from . import usage_allocator as _usage_allocator
 
 UPSTREAM = os.environ.get("THROTTLE_UPSTREAM", "https://api.anthropic.com")
@@ -813,6 +814,22 @@ def log(msg: str) -> None:
     """Write a single timestamp-free diagnostic line to stderr (unbuffered)."""
     sys.stderr.write(f"[anthropic-throttle] {msg}\n")
     sys.stderr.flush()
+
+
+def _claude_reserve_mode(raw: str) -> str:
+    mode = raw.strip().lower()
+    if mode in ("off", "observe"):
+        return mode
+    log("warning: invalid THROTTLE_CLAUDE_RESERVE_MODE; falling back to off")
+    return "off"
+
+
+# Independent of pacing. Comma-separated project slugs are claims, never authorization.
+CLAUDE_RESERVE_MODE = _claude_reserve_mode(os.environ.get("THROTTLE_CLAUDE_RESERVE_MODE", "off"))
+CLAUDE_RESERVE_PRIVATE_PROJECTS = {
+    _project_share.sanitize(name)
+    for name in os.environ.get("THROTTLE_CLAUDE_RESERVE_PRIVATE_PROJECTS", "").split(",")
+} - {_project_share.DIRECT}
 
 
 # ---------------------------------------------------------------------------

@@ -61,7 +61,7 @@ from . import __build__ as _build_identity
 from . import __version__ as _version
 from . import account_pool as _account_pool
 from . import api_credits as _api_credits
-from . import config, usage_ledger
+from . import config, reserve_observer, usage_ledger
 from . import consumers as _consumers
 from . import free_budget as _free_budget
 from . import history as _history
@@ -1375,13 +1375,20 @@ def _stamp_observation(rows: list[dict], snapshot: list[dict[str, object]], now:
         row["stale"] = accounts.observation_stale(age)
 
 
-def _weekly_pacing_view() -> dict:
-    """Read-only publication for /__throttle/admission (never changes a decision)."""
+def _weekly_accounts(now: float) -> list[dict[str, object]]:
     from . import accounts
 
-    now = time.time()
     snapshot = accounts.routing_snapshot(now) if _account_routing_enabled() else []
-    snapshot = [acct for acct in snapshot if not _bearer_credential_dead(str(acct["bearer_id"]))]
+    return [acct for acct in snapshot if not _bearer_credential_dead(str(acct["bearer_id"]))]
+
+
+def _weekly_pacing_view(
+    snapshot: list[dict[str, object]] | None = None, now: float | None = None
+) -> dict:
+    """Read-only publication for /__throttle/admission (never changes a decision)."""
+    now = time.time() if now is None else now
+    if snapshot is None:
+        snapshot = _weekly_accounts(now)
     states = _weekly_pacing_states(snapshot, now)
     view = _usage_allocator.publish(
         states,
@@ -4285,6 +4292,7 @@ async def _forward_once_into_sse(
                     )
                 permit.handoff()
                 try:
+                    reserve_observer.observe(request, headers)
                     usage_ledger.note_physical_attempt(request)
                     async with session.request(
                         request.method, url, headers=headers, data=body, allow_redirects=False
@@ -8981,6 +8989,7 @@ async def admission(_request: web.Request) -> web.Response:
     retry_after_s = 0.0 if allow else _soonest_bearer_due(bearers, now)
     saturation = _lane_saturation(bearers, usable)
     share_targets, weekly_aggregate = _weekly_share_health(bearers, usable, now)
+    weekly_accounts = _weekly_accounts(now)
 
     return web.json_response(
         {
@@ -8993,7 +9002,8 @@ async def admission(_request: web.Request) -> web.Response:
             "retry_after_s": retry_after_s,
             "lane": {"open": lane_open, "detail": lane_detail},
             "saturation": saturation,
-            "weekly_pacing": _weekly_pacing_view(),
+            "weekly_pacing": _weekly_pacing_view(weekly_accounts, now),
+            "claude_reserve": reserve_observer.view(weekly_accounts, bearers, now),
             "points": _points_view(now),
             "weekly_pace_aggregate": weekly_aggregate,
             "bearers": {
