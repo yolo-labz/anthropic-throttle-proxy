@@ -15,8 +15,8 @@ requests already in flight when the ceiling is crossed still complete. The
 overshoot is at most API_KEY_MAX_CONCURRENT requests' cost. Upgrade path:
 reserve an estimated cost at dispatch and settle it on completion. Writes are an
 atomic replace without fsync: a process restart keeps them, a power cut may
-lose the last seconds. Spend is bucketed per minute, so the file stays at most
-window/60 rows.
+lose the last seconds. A minute can hold both a numeric total and a null
+marker for unpriced writes. Older readers reject null and so also fail closed.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def _number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _load(path: str) -> list[list[float]] | None:
+def _load(path: str) -> list[tuple[float, float | None]] | None:
     """Rows ``[bucket_start, usd]``; ``[]`` for a missing file; None when unknown."""
     try:
         with open(path, "rb") as handle:
@@ -54,18 +54,19 @@ def _load(path: str) -> list[list[float]] | None:
     rows = raw.get("entries") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
         return None
-    out: list[list[float]] = []
+    out = []
     for row in rows:
-        if not (isinstance(row, list) and len(row) == 2 and all(map(_number, row))):
+        if not (isinstance(row, list) and len(row) == 2 and _number(row[0])):
             return None
-        if row[1] < 0:
+        at, usd = row
+        if usd is not None and (not _number(usd) or usd < 0):
             return None
-        out.append([float(row[0]), float(row[1])])
+        out.append((float(at), None if usd is None else float(usd)))
     return out
 
 
 def window_spend(path: str, window_s: float, now: float) -> float | None:
-    """USD recorded in ``(now - window_s, ...]``, or None when the file is unreadable.
+    """USD in ``(now - window_s, ...]``, or None for unreadable or unpriced spend.
 
     Rows stamped in the future (clock moved back) still count: dropping them
     would turn a clock jump into fresh budget.
@@ -73,12 +74,18 @@ def window_spend(path: str, window_s: float, now: float) -> float | None:
     rows = _load(path)
     if rows is None:
         return None
-    return sum(usd for at, usd in rows if at + _BUCKET_S > now - window_s)
+    total = 0.0
+    for at, usd in rows:
+        if at + _BUCKET_S > now - window_s:
+            if usd is None:
+                return None
+            total += usd
+    return total
 
 
-def record(path: str, usd: float, window_s: float, now: float) -> bool:
-    """Add measured spend; False when the file is unknown (left untouched)."""
-    if not _number(usd) or usd <= 0:
+def record(path: str, usd: float | None, window_s: float, now: float) -> bool:
+    """Add measured spend or mark an unpriced charge until its bucket ages out."""
+    if usd is not None and (not _number(usd) or usd <= 0):
         return True
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -94,10 +101,14 @@ def record(path: str, usd: float, window_s: float, now: float) -> bool:
             return False
         bucket = float(int(now // _BUCKET_S) * _BUCKET_S)
         rows = [row for row in rows if row[0] + _BUCKET_S > now - window_s]
-        if rows and rows[-1][0] == bucket:
-            rows[-1][1] += usd
+        for i in range(len(rows) - 1, -1, -1):
+            at, prior = rows[i]
+            if at == bucket and (prior is None) == (usd is None):
+                if prior is not None and usd is not None:
+                    rows[i] = (bucket, prior + usd)
+                break
         else:
-            rows.append([bucket, usd])
+            rows.append((bucket, usd))
         tmp = f"{path}.tmp-{os.getpid()}"
         with open(tmp, "w", encoding="ascii") as handle:
             json.dump({"schema": 1, "window_s": window_s, "entries": rows}, handle)

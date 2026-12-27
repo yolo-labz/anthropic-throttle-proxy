@@ -1,6 +1,6 @@
 """Provider pricing tables + model→rate lookup.
 
-Pure data module: no I/O, no imports beyond typing. Rates are USD per million
+Pure data module: no I/O. Rates are USD per million
 tokens and are used to estimate per-request cost from the SSE/JSON ``usage``
 block. Consumers MUST treat an unknown model as **unknown cost** — this module
 returns ``None`` for it rather than guessing (see ``_pricing_for``).
@@ -19,6 +19,9 @@ Sources:
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
+
+from .price_catalog import PUBLIC_PRICE_CATALOG
 
 # input | output | cache_read | cache_creation
 PRICING: dict[str, dict[str, float]] = {
@@ -104,6 +107,51 @@ def rates_for_usage(model: str | None, usage: dict[str, int]) -> dict[str, float
         if total_input > threshold:
             rates = tier
     return rates
+
+
+def costs_for_usage(
+    model: str | None,
+    usage: dict[str, int],
+    cache_split: tuple[int, int] | None,
+    now: float,
+) -> dict[str, float] | None:
+    """Per-kind list USD, never a partial estimate or an account billing claim."""
+    rates = rates_for_usage(model, usage)
+    if rates is None:
+        return None
+    costs = {kind: n / 1_000_000 * rates[kind] for kind, n in usage.items() if n > 0}
+    if cache_split == (0, 0):
+        return costs
+    key = _listed_id(model)
+    if not key or not key.startswith("claude-"):
+        return costs
+    if cache_split is None:
+        return None
+    short, long = cache_split
+    if not any(card.model == key for card in PUBLIC_PRICE_CATALOG.cards):
+        # Older rows and Haiku: use the request's 5m rate and 2x input for 1h.
+        costs["cache_creation"] = (
+            short * rates["cache_creation"] + long * 2 * rates["input"]
+        ) / 1e6
+        return costs
+    # Quote only the writes at standard list prices, not the subscriber's plan.
+    estimate = PUBLIC_PRICE_CATALOG.estimate(
+        provider="anthropic",
+        model=key,
+        plan="standard-api-global",
+        at=datetime.fromtimestamp(now, UTC),
+        usage={
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write_5m": short,
+            "cache_write_1h": long,
+        },
+    )
+    if estimate.amount is None:
+        return None
+    costs["cache_creation"] = float(estimate.amount)
+    return costs
 
 
 def _pricing_for(model: str | None) -> dict[str, float] | None:

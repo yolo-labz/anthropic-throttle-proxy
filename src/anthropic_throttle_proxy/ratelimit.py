@@ -539,7 +539,28 @@ def _parse_sse_usage(buf: bytes) -> dict[str, int]:
     both). Malformed usage fragments are skipped. A gzip/deflate capture is
     decoded first (see ``inflate_capture``).
     """
+    return _parse_sse_usage_with_cache_tiers(buf)[0]
+
+
+def _cache_write_split(total: object, details: object) -> tuple[int, int] | None:
+    """Verify each usage block separately: mismatches must not cancel across frames."""
+    if type(total) is not int or total < 0 or not isinstance(details, dict):
+        return None
+    short, long = "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"
+    if details.keys() - {short, long}:
+        return None
+    counts = details.get(short, 0), details.get(long, 0)
+    if not all(type(n) is int and n >= 0 for n in counts) or sum(counts) != total:
+        return None
+    return counts
+
+
+def _parse_sse_usage_with_cache_tiers(
+    buf: bytes,
+) -> tuple[dict[str, int], tuple[int, int] | None]:
+    """Return the four counters and a verified (5m, 1h) split, or None if unknown."""
     totals = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
+    split: tuple[int, int] | None = (0, 0)
     decoded = inflate_capture(buf)
     for match in _USAGE_RE.finditer(decoded):
         usage_obj = _safe_load_usage(match.group(0))
@@ -549,7 +570,12 @@ def _parse_sse_usage(buf: bytes) -> dict[str, int]:
         totals["input"] += int(usage_obj.get("input_tokens") or 0)
         totals["output"] += int(usage_obj.get("output_tokens") or 0)
         totals["cache_read"] += int(usage_obj.get("cache_read_input_tokens") or 0)
-        totals["cache_creation"] += int(usage_obj.get("cache_creation_input_tokens") or 0)
+        writes = usage_obj.get("cache_creation_input_tokens", 0)
+        if type(writes) is int and writes >= 0:
+            totals["cache_creation"] += writes
+        if split is not None:
+            counts = _cache_write_split(writes, usage_obj.get("cache_creation", {}))
+            split = None if counts is None else (split[0] + counts[0], split[1] + counts[1])
         # OpenAI-compatible field names (z.ai GLM Coding Plan, MiMo Token
         # Plan). reasoning_tokens live inside completion_tokens already.
         # prompt_tokens is INCLUSIVE of prompt_tokens_details.cached_tokens,
@@ -578,4 +604,4 @@ def _parse_sse_usage(buf: bytes) -> dict[str, int]:
     totals["cache_read"] += cached
     totals["output"] += int(last.get("candidatesTokenCount") or 0)
     totals["output"] += int(last.get("thoughtsTokenCount") or 0)
-    return totals
+    return totals, split

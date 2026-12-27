@@ -180,7 +180,7 @@ from .metrics import (
     REGISTRY,
     generate_latest,
 )
-from .pricing import _pricing_for, rates_for_usage
+from .pricing import _pricing_for, costs_for_usage
 from .project_share import PROJECT_HEADER as _PROJECT_HEADER
 from .project_share import SEAT_HEADER as _SEAT_HEADER
 from .project_share import SHARE as _PROJECT_SHARE
@@ -201,6 +201,7 @@ from .ratelimit import (
     _is_zai_quota_gate,
     _parse_retry_after,
     _parse_sse_usage,
+    _parse_sse_usage_with_cache_tiers,
     _parse_unified,
     _publish_ratelimit_gauges,
     _short_request_hint,
@@ -5884,21 +5885,18 @@ def _record_usage(
     history ring this feeds rather than a per-request counter.
     """
     try:
-        usage = _parse_sse_usage(bytes(captured))
-        rates = rates_for_usage(model, usage)
-        spend_usd = 0.0
+        usage, cache_split = _parse_sse_usage_with_cache_tiers(bytes(captured))
+        now = time.time()
         for kind, count in usage.items():
-            if count <= 0:
-                continue
-            M_TOKENS.labels(model=model_label, kind=kind).inc(count)
-            if rates is None:
-                # Unknown model: tokens count, USD is never guessed (S2a — the
-                # old Opus fallback made MiMo flash report 107x/268x its real
-                # cost; see pricing._pricing_for).
-                continue
-            cost = (count / 1_000_000.0) * rates[kind]
-            M_COST.labels(model=model_label, kind=kind).inc(cost)
-            spend_usd += cost
+            if count > 0:
+                M_TOKENS.labels(model=model_label, kind=kind).inc(count)
+        costs = costs_for_usage(model, usage, cache_split, now)
+        spend_usd = 0.0
+        if costs is not None:
+            for kind, cost in costs.items():
+                M_COST.labels(model=model_label, kind=kind).inc(cost)
+                spend_usd += cost
+        unknown_writes = costs is None and cache_split != (0, 0)
         metered = seat == _vertex.BEARER_ID or (
             seat == API_KEY_BEARER_ID
             and _metered_lane_bound()
@@ -5906,9 +5904,12 @@ def _record_usage(
         )
         if (
             metered
-            and spend_usd > 0
+            and (spend_usd > 0 or unknown_writes)
             and not _metered_spend.record(
-                config.API_KEY_SPEND_FILE, spend_usd, config.API_KEY_USD_WINDOW_S, time.time()
+                config.API_KEY_SPEND_FILE,
+                None if unknown_writes else spend_usd,
+                config.API_KEY_USD_WINDOW_S,
+                now,
             )
         ):
             log("api-key-spend unrecorded: spend file unreadable; metered lane stays refused")
@@ -5924,7 +5925,7 @@ def _record_usage(
         if project is not None:
             # Unknown-cost models still mark the project active (0 USD).
             _PROJECT_SHARE.record_spend(project, spend_usd)
-        if seat_headers is not None:
+        if seat_headers is not None and not unknown_writes:
             # Spec 378: who spent it — observation only, env-gated, never routed on.
             _consumers.record_seat(seat_headers, project, spend_usd)
         _history.observe_tokens(

@@ -1,6 +1,7 @@
 """Owned API overflow requires fresh funding bound to the configured account."""
 
 import copy
+import gzip
 import importlib
 import json
 from datetime import UTC, datetime
@@ -182,6 +183,10 @@ def test_at_ceiling_refuses_with_logged_reason_and_oauth_unaffected(funded, logs
     assert logs == [
         "api-key-candidate refused reason=usd-ceiling spend=10.00 ceiling=10.00 window_s=86400"
     ]
+    _assert_only_oauth_routes(monkeypatch)
+
+
+def _assert_only_oauth_routes(monkeypatch):
     # Overflow: the router picks OAuth first and only falls back to `api_key`.
     oauth = {"bearer_id": "acct-a", "token": "oauth-token"}
     monkeypatch.setattr(proxy, "_account_routing_enabled", lambda: True)
@@ -200,6 +205,106 @@ def test_at_ceiling_refuses_with_logged_reason_and_oauth_unaffected(funded, logs
         [oauth], "acct-a", api_key=proxy._api_key_candidate(MODEL), **route
     )
     assert chosen is None or chosen.get("auth_type") != "api_key"
+
+
+def _cache_stream(details, writes=100_000):
+    usage = {"input_tokens": 1_000, "cache_creation_input_tokens": writes}
+    if details is not None:
+        usage["cache_creation"] = details
+    start = {"type": "message_start", "message": {"usage": usage}}
+    delta = {"type": "message_delta", "usage": {"output_tokens": 100}}
+    return bytearray(f"data: {json.dumps(start)}\n\ndata: {json.dumps(delta)}\n\n".encode())
+
+
+@pytest.mark.parametrize(
+    ("writes", "details", "compressed", "expected"),
+    [
+        (100_000, {"ephemeral_1h_input_tokens": 100_000}, False, 0.403),
+        (
+            100_000,
+            {"ephemeral_5m_input_tokens": 50_000, "ephemeral_1h_input_tokens": 50_000},
+            True,
+            0.328,
+        ),
+        (100_000, {"ephemeral_5m_input_tokens": 100_000}, False, 0.253),
+        (0, None, False, 0.003),
+    ],
+)
+def test_cache_write_tiers(funded, monkeypatch, writes, details, compressed, expected):
+    # Pinned Sonnet list prices: $0.003 input/output plus the disjoint writes.
+    at = datetime(2026, 12, 2, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(proxy.time, "time", lambda: at)
+    model = "claude-sonnet-5-5"
+    body = _cache_stream(details, writes)
+    if compressed:
+        body = bytearray(gzip.compress(body))
+    assert proxy._parse_sse_usage(bytes(body)) == {
+        "input": 1_000,
+        "output": 100,
+        "cache_read": 0,
+        "cache_creation": writes,
+    }
+    proxy._record_usage(model, model, body, "v1/messages", seat=API_KEY_BEARER_ID)
+    spent = metered_spend.window_spend(config.API_KEY_SPEND_FILE, WINDOW, at)
+    assert spent == pytest.approx(expected)
+
+
+def test_cache_write_uses_the_haiku_request_tier(funded):
+    # 101k total input: $0.50/M fresh, $1/M for 1h writes, $2.50/M output.
+    model = "claude-lane/claude-haiku-5-5[1m]:max"
+    body = _cache_stream({"ephemeral_1h_input_tokens": 100_000})
+    proxy._record_usage(model, model, body, "v1/messages", seat=API_KEY_BEARER_ID)
+    spent = metered_spend.window_spend(config.API_KEY_SPEND_FILE, WINDOW, NOW)
+    assert spent == pytest.approx(0.10075)
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        None,
+        {"ephemeral_1h_input_tokens": 99_999},
+        {"ephemeral_24h_input_tokens": 100_000},
+        {"ephemeral_1h_input_tokens": True, "ephemeral_5m_input_tokens": 99_999},
+        {"ephemeral_1h_input_tokens": -1, "ephemeral_5m_input_tokens": 100_001},
+    ],
+)
+def test_unknown_cache_write_split_counts_tokens_but_no_usd(funded, details):
+    label = "unknown-cache-write"
+    proxy._record_usage(MODEL, label, _cache_stream(details), "v1/messages", seat=API_KEY_BEARER_ID)
+    assert metered_spend.window_spend(config.API_KEY_SPEND_FILE, WINDOW, NOW) is None
+    assert proxy._metered_refusal(MODEL) == "usd-spend-unknown"
+    labels = {"model": label, "kind": "cache_creation"}
+    assert proxy.REGISTRY.get_sample_value("anthropic_tokens_total", labels) >= 100_000
+    for kind in ("input", "output", "cache_creation"):
+        labels = {"model": label, "kind": kind}
+        assert proxy.REGISTRY.get_sample_value("anthropic_cost_usd_total", labels) is None
+    spend_labels = {"model": label, "lane": "local", "seat": API_KEY_BEARER_ID}
+    assert proxy.REGISTRY.get_sample_value("anthropic_spend_usd_total", spend_labels) is None
+
+
+def test_unknown_cache_write_split_never_refuses_oauth(funded, monkeypatch):
+    body = _cache_stream(None)
+    proxy._record_usage(MODEL, MODEL, body, "v1/messages", seat="acct-a")
+    assert metered_spend.window_spend(config.API_KEY_SPEND_FILE, WINDOW, NOW) == 0
+    assert proxy._api_key_candidate(MODEL) is not None
+    proxy._record_usage(MODEL, MODEL, body, "v1/messages", seat=API_KEY_BEARER_ID)
+    assert proxy._api_key_candidate(MODEL) is None
+    _assert_only_oauth_routes(monkeypatch)
+
+
+def test_unknown_cache_write_preserves_known_spend_until_bucket_expires(funded):
+    path = config.API_KEY_SPEND_FILE
+    spend(1.0)
+    for _ in range(2):
+        body = _cache_stream(None)
+        proxy._record_usage(MODEL, MODEL, body, "v1/messages", seat=API_KEY_BEARER_ID)
+        spend(1.0)
+    spend(4.0, at=NOW + 60)
+    entries = json.loads(Path(path).read_bytes())["entries"]
+    assert [NOW, 3.0] in entries
+    assert entries.count([NOW, None]) == 1
+    assert metered_spend.window_spend(path, WINDOW, NOW + WINDOW + 59) is None
+    assert metered_spend.window_spend(path, WINDOW, NOW + WINDOW + 60) == 4.0
 
 
 def test_overflow_without_ceiling_does_not_route(funded, logs, monkeypatch):
