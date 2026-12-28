@@ -134,6 +134,31 @@ class RetentionTests(unittest.TestCase):
         self.assertIn("mart upload pointer changed", self.prune()["skipped"][self.expired])
         self.assertTrue(all(p.exists() for p in self.caches))
 
+    def test_resume_interrupted_retirement_checks_pins_and_open_members(self):
+        def interrupt(path):
+            (path / "manifest.json").unlink()
+            raise OSError("stopped during removal")
+
+        with patch.object(retention, "_open_members", return_value=False):
+            with patch.object(retention.shutil, "rmtree", side_effect=interrupt):
+                self.assertIn("stopped", self.prune()["skipped"][self.expired])
+        hidden = [path.with_name(".retiring-" + path.name) for path in self.caches]
+        self.pins.write_text(json.dumps([self.pinned, self.expired]))
+        self.assertEqual(self.prune()["removed"], [])
+        self.pins.write_text(json.dumps([self.pinned]))
+        with patch.object(retention, "_open_members", return_value=True):
+            self.assertEqual(self.prune()["skipped"][self.expired], "cache is open")
+        self.assertTrue(all(path.exists() for path in hidden))
+        with patch.object(retention, "_open_members", return_value=False):
+            unexpected = hidden[1] / "unrelated"
+            unexpected.touch()
+            self.assertIn(self.expired, self.prune()["skipped"])
+            self.assertTrue(unexpected.exists())
+            unexpected.unlink()
+            self.assertEqual(self.prune()["removed"], [self.expired])
+        self.assertFalse(any(path.exists() for path in hidden))
+        self.assertNotIn(self.expired, json.loads(self.registry.read_text()))
+
     def test_failed_second_rename_restores_all_paths(self):
         rename = Path.rename
 

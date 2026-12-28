@@ -5,12 +5,18 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
+import stat
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 import duckdb
+
+NEWEST_SNAPSHOTS = 200
+RUN_ID = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*")
 
 TABLES = (
     "calls",
@@ -192,12 +198,144 @@ def promote_manifest(output_root, receipt, manifest):
     atomic_json(latest_path, manifest)
 
 
-def publish(lake_root, output_root):
+def _expired_runs(epochs, latest, protected, now):
+    """Keep the newest run per UTC bucket, in addition to the latest, pins and recent runs."""
+    if latest not in epochs:
+        raise ValueError("missing latest generation")
+    keep = protected | {latest}
+    known = {}
+    for run, epoch in epochs.items():
+        try:
+            known[run] = _finite_epoch(epoch)
+        except ValueError:
+            keep.add(run)
+    # The inventory is in run ID order, which also breaks timestamp ties.
+    ordered = sorted(known, key=known.get, reverse=True)
+    keep.update(ordered[:NEWEST_SNAPSHOTS])
+    for width, count in ((3600, 48), (86400, 30)):
+        seen = set()
+        for run in ordered:
+            epoch = known[run]
+            if epoch < now - width * count:
+                break
+            bucket = epoch // width
+            if bucket not in seen:
+                keep.add(run)
+                seen.add(bucket)
+    return epochs.keys() - keep
+
+
+def _regular_bytes(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"not a regular file: {path.name}")
+    return path.read_bytes()
+
+
+def _snapshot_objects(manifest):
+    files = manifest["files"]
+    if not isinstance(files, dict) or not files:
+        raise ValueError("invalid snapshot inventory")
+    digests = set()
+    for entry in files.values():
+        digest = entry["sha256"]
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid snapshot object digest")
+        digests.add(digest)
+    return digests
+
+
+def _retain_snapshots(root, published):
+    """Under .publish.lock, plan all removals before touching a generation or object."""
+    pins = _regular_bytes(root / "protected.txt").decode("ascii").splitlines()
+    if not pins or not all(RUN_ID.fullmatch(pin) for pin in pins):
+        raise ValueError("empty or invalid protected.txt")
+    objects = root / ".objects"
+    if not stat.S_ISDIR(objects.lstat().st_mode):
+        raise ValueError("not an object directory")
+    latest = published["run_id"]
+    epochs, inventories, references = {}, {}, Counter()
+    pending = []
+    for directory in sorted(root.iterdir()):
+        run = directory.name
+        retired_run = run.removeprefix(".expired-")
+        if retired_run != run and RUN_ID.fullmatch(retired_run):
+            if retired_run in pins or retired_run == latest:
+                raise ValueError("interrupted retirement is now protected")
+            if not stat.S_ISDIR(directory.lstat().st_mode) or directory.is_mount():
+                raise ValueError("invalid retirement directory")
+            pending.append(directory)
+            continue
+        if not RUN_ID.fullmatch(run):
+            continue
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ValueError("not a snapshot directory")
+        raw = _regular_bytes(directory / "manifest.json")
+        inventories[run] = hashlib.sha256(raw).digest()
+        manifest = json.loads(raw)
+        if manifest["run_id"] != run:
+            raise ValueError("snapshot directory and manifest disagree")
+        if run == latest and not _json_equal(manifest, published):
+            raise ValueError("published generation changed")
+        epochs[run] = manifest.get("completed_epoch")
+        # Count each object once per generation. Do not keep every manifest in memory.
+        references.update(_snapshot_objects(manifest))
+
+    expired = _expired_runs(epochs, latest, set(pins), time.time())
+    for run in expired:
+        raw = _regular_bytes(root / run / "manifest.json")
+        if hashlib.sha256(raw).digest() != inventories[run]:
+            raise ValueError("expired generation changed")
+        manifest = json.loads(raw)
+        _manifest_identity(manifest)
+        references.subtract(_snapshot_objects(manifest))
+    if not _json_equal(json.loads(_regular_bytes(root / "latest.json")), published):
+        raise ValueError("latest pointer changed")
+    for directory in pending:
+        shutil.rmtree(directory)
+    for run in expired:
+        retired = root / (".expired-" + run)
+        (root / run).rename(retired)
+        shutil.rmtree(retired)
+    # A stopped removal may have lost its manifest or finished before unlinking objects.
+    # Sweep the store against all surviving references, not just this poll's expired runs.
+    removed = 0
+    for path in objects.iterdir():
+        if not re.fullmatch(r"[0-9a-f]{64}\.parquet", path.name) or references[path.stem]:
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            path.unlink()
+            removed += 1
+    return {
+        "protected": len(set(pins)),
+        "expired": len(expired),
+        "resumed": len(pending),
+        "objects_removed": removed,
+    }
+
+
+def publish(lake_root, output_root, *, previous_run=None):
     output_root = Path(output_root)
     output_root.mkdir(parents=True, exist_ok=True)
     with (output_root / ".publish.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _publish(lake_root, output_root)
+        # No active publisher owns staging under this lock. Reclaim space before copying.
+        for stage in output_root.glob(".snapshot-*"):
+            if stat.S_ISDIR(stage.lstat().st_mode) and not stage.is_mount():
+                shutil.rmtree(stage)
+        manifest = _publish(lake_root, output_root)
+        # The same receipt is polled every 30 seconds. Scan once per run or process start.
+        if manifest["run_id"] != previous_run:
+            try:
+                retention = _retain_snapshots(output_root, manifest)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                # Promotion already succeeded. Report the failure separately from publication.
+                retention = {"error": str(error)[:220]}
+            print(json.dumps({"snapshot_retention": retention}), flush=True)
+        return manifest
 
 
 def _publish(lake_root, output_root):
@@ -325,9 +463,11 @@ if __name__ == "__main__":
     root = os.environ.get("LAKE_ROOT", "/lake")
     out = os.environ.get("SCIENCE_SNAPSHOTS", "/workspace/data/snapshots")
     failures = 0
+    previous_run = None
     while True:
         try:
-            result = publish(root, out)
+            result = publish(root, out, previous_run=previous_run)
+            previous_run = result["run_id"]
             print(
                 json.dumps({"run_id": result["run_id"], "datasets": len(result["files"])}),
                 flush=True,

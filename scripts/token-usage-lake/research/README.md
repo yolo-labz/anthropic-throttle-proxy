@@ -219,7 +219,28 @@ Dagster remains the sole writer of the live lake. The publisher copies the file 
 DuckDB, rejects active/uncheckpointed writes and validates counts against its completed-run
 receipt. New generations have immutable Parquet files, UTC day/hour partitions, checksums and a
 manifest. Identical files share storage through hard links. A latest pointer changes atomically;
-experiments can retain a specific run ID. No historical dataset is automatically deleted.
+experiments can retain a specific run ID.
+
+### Research snapshot retention
+
+Before starting the publisher, install `protected.txt` in the snapshot root (default
+`/workspace/data/snapshots`). Put one protected run ID per line. For changes, hold
+`.publish.lock` exclusively and replace the list atomically. Register a run here before
+using `SCIENCE_SNAPSHOT_RUN_ID` for a long experiment. The environment variable selects a
+snapshot for the reader but does not tell the publisher to keep it.
+
+After a successful promotion, including the first retry on startup, the publisher keeps the
+latest target, the newest 200 runs, the newest per UTC hour over 48 hours, the newest per UTC
+day over 30 days, all listed runs and runs without a usable completion time. It deletes
+expired directories first, renaming each to `.expired-<run>` before removing files. A retry
+finishes these directories and checks the whole object store against retained manifests. Only
+unreferenced Parquet objects down to their last link can go, even if an interrupted removal
+already deleted the manifest. Repeated polls of the same run skip the inventory. Before each
+publish attempt, the lock holder removes abandoned `.snapshot-*` working directories.
+
+A missing, unreadable, empty, malformed or symlinked list prevents cleanup. Check
+`snapshot_retention` in the publisher logs for an error or the counts of protected names,
+expired directories and removed objects. A cleanup error does not undo publication.
 
 Native calls, gateway requests and tool invocations have separate minute, hour and day series.
 The native series includes provider, model and effort; the gateway series includes account,
@@ -381,8 +402,10 @@ deleting their matching warehouse copy. It does not adopt older unmarked generat
 directories. Audit those separately before retiring them.
 
 Retention results appear under `retention` in the publisher's output. A blocked or skipped
-cleanup does not invalidate a committed publication. If a deletion is interrupted, inspect the
-reported path and any `.retiring-*` siblings before resuming it. Keep the remote generation and
+cleanup does not invalidate a committed publication. Before detaching any path, the publisher
+records the checked member identities in the managed registry. After an interruption it checks
+pins, identities and open paths again before finishing removal. Inspect unrecorded
+`.retiring-*` paths separately. The publisher never adopts them. Keep the remote generation and
 do not clear the accepted pointer. Remove the pin file under the same lock to disable future
 retirements; already-removed local marts and mirrors can be downloaded by explicit generation.
 

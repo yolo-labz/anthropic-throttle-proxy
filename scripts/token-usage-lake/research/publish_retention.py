@@ -127,13 +127,62 @@ def _open_members(paths):
     return asyncio.run(check())
 
 
+def _hidden(path):
+    return path.with_name(".retiring-" + path.name)
+
+
+def _identity(path):
+    attrs = path.lstat()
+    identity = [attrs.st_dev, attrs.st_ino]
+    # A partial removal changes directory size and mtime, but not its inode.
+    if stat.S_ISREG(attrs.st_mode):
+        identity.extend([attrs.st_size, attrs.st_mtime_ns])
+    return identity
+
+
+def _remaining(caches, intent):
+    """Only resume previously checked members, even if both manifests are gone."""
+    if not isinstance(intent, dict) or not all(str(path) in intent for path in caches):
+        raise ValueError("invalid retirement record")
+    members = []
+    for original in caches:
+        path = _hidden(original)
+        if os.path.lexists(original):
+            if os.path.lexists(path):
+                raise ValueError("both live and retired cache exist")
+            path = original
+        elif not os.path.lexists(path):
+            continue
+        if original == caches[0]:
+            attrs = _owned(path, stat.S_ISREG)
+            if attrs.st_nlink != 1 or any(
+                os.path.lexists(str(p) + ".wal") for p in (original, path)
+            ):
+                raise ValueError("warehouse copy has a WAL or extra hard links")
+        else:
+            _owned(path, stat.S_ISDIR)
+            if path.is_mount():
+                raise ValueError("retiring directory is a mount")
+            for child in path.iterdir():
+                _owned(child, stat.S_ISREG)
+                if intent.get(str(original / child.name)) != _identity(child):
+                    raise ValueError("retiring generation member changed")
+                members.append(child)
+        if intent.get(str(original)) != _identity(path):
+            raise ValueError("retiring cache changed")
+        members.append(path)
+    return members
+
+
 def _retire(caches):
     # Filesystems cannot rename all three together. Detach both manifests first;
     # on a rename failure restore the names before deleting a single byte.
     moved = []
     try:
         for path in (*caches[1:], caches[0]):
-            retired = path.with_name(".retiring-" + path.name)
+            if not os.path.lexists(path):
+                continue
+            retired = _hidden(path)
             if os.path.lexists(retired):
                 raise ValueError(f"pending retirement requires inspection: {retired}")
             path.rename(retired)
@@ -142,7 +191,10 @@ def _retire(caches):
         for path, retired in reversed(moved):
             retired.rename(path)
         raise
-    for _, retired in moved:
+    for path in (*caches[1:], caches[0]):
+        retired = _hidden(path)
+        if not os.path.lexists(retired):
+            continue
         if retired.is_dir():
             shutil.rmtree(retired)
         else:
@@ -192,9 +244,20 @@ def prune(state, result, now):
     for old in sorted(epochs.keys() - keep, key=epochs.get, reverse=True)[:8]:
         caches = (warehouse / f"lake-{old}.duckdb", marts / old, mirror / old)
         try:
-            if _open_members(_members(caches, managed[old])):
+            marker = managed[old]
+            if "retiring" in marker:
+                members = _remaining(caches, marker["retiring"])
+            else:
+                if any(os.path.lexists(_hidden(path)) for path in caches):
+                    raise ValueError("untracked retirement requires inspection")
+                members = _members(caches, marker)
+            if members and _open_members(members):
                 skipped[old] = "cache is open"
                 continue
+            if "retiring" not in marker:
+                # Persist proof before the first rename. Never infer ownership from a prefix.
+                marker["retiring"] = {str(path): _identity(path) for path in members}
+                atomic_json(registry, managed)
             _retire(caches)
         except (KeyError, OSError, ValueError) as exc:
             skipped[old] = str(exc)
