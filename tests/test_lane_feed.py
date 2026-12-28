@@ -532,6 +532,27 @@ def test_expires_at_ttl_missing_interval_and_missing_report_fail_closed():
     )
 
 
+@pytest.mark.parametrize(
+    ("balance", "status", "reason"),
+    [
+        (0, "Closed", "prepaid balance is zero or below"),
+        (-1, "Closed", "prepaid balance is zero or below"),
+        (1, "Open", "balance USD 1.00; usage share not metered"),
+    ],
+)
+def test_deepinfra_balance_reason_is_factual(balance, status, reason):
+    row = {
+        "id": "deepinfra:plan",
+        "kind": "deepinfra",
+        "status": "ok",
+        "balance": {"total": balance},
+    }
+    report = _report_with(row)
+    feed = lane_feed.build_lane_feed(report, now=lane_feed._ts(report["generatedAt"]))
+    lane = _lane_by_id(feed, "deepinfra:plan")
+    assert (lane["status"], lane["reason"]) == (status, reason)
+
+
 def test_units_kinds_money_balance_and_unmetered():
     now = lane_feed._ts("2026-12-27T03:16:54Z")
     zai = {

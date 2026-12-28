@@ -915,7 +915,7 @@ def _decide_status(
     if any(
         (_num(lim.get("balance")) or 0.0) <= 0 for lim in limits if lim.get("balance") is not None
     ):
-        return "Closed", "prepaid balance is zero or below; top up to reopen"
+        return "Closed", "prepaid balance is zero or below"
 
     full = [
         lim
