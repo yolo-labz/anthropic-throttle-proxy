@@ -158,8 +158,13 @@ def test_record_uses_tail_for_overflowed_stream(ledger):
     assert row["usage_complete"] is True
 
 
-async def test_finalize_writes_dispatch_elapsed_ms(monkeypatch, proxy_admission_app):
-    """The real handler passes its dispatch-to-finish time into the row."""
+@pytest.fixture
+async def handler_rows(monkeypatch, proxy_admission_app):
+    """``client`` bound to the real handler and the ledger ``rows`` it queues.
+
+    The forwarder is stubbed to answer 499, so each ``POST /v1/messages`` reaches
+    ``_finalize`` and its row without any upstream.
+    """
     from _free_lane_env import patch_admission
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
@@ -188,7 +193,26 @@ async def test_finalize_writes_dispatch_elapsed_ms(monkeypatch, proxy_admission_
 
     monkeypatch.setattr(proxy, "_forward_with_retry", fake_forward)
     async with TestClient(TestServer(proxy_admission_app)) as client:
-        await client.post("/v1/messages", data=b'{"model":"claude-opus-5-5"}', headers={})
+        yield client, rows
+
+
+async def test_finalize_writes_dispatch_elapsed_ms(handler_rows):
+    """The real handler passes its dispatch-to-finish time into the row."""
+    client, rows = handler_rows
+    await client.post("/v1/messages", data=b'{"model":"claude-opus-5-5"}', headers={})
     (row,) = rows
     assert row["status"] == 499
     assert isinstance(row["elapsed_ms"], int) and 0 <= row["elapsed_ms"] < 60_000
+
+
+async def test_seat_is_recorded_only_when_the_request_names_one(handler_rows):
+    """The seat the ``done`` log line prints is on the row; no usable header, no key."""
+    client, rows = handler_rows
+    body = b'{"model":"claude-opus-5-5"}'
+    await client.post(
+        "/v1/messages", data=body, headers={"x-anthropic-throttle-seat": "side-projects/w4v/pa"}
+    )
+    await client.post("/v1/messages", data=body, headers={})
+    labelled, bare = rows
+    assert labelled["seat"] == "side-projects/w4v/pa"
+    assert "seat" not in bare

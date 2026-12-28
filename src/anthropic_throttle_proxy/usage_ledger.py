@@ -11,9 +11,11 @@ the request.
 
 Row shape (never prompt content, never a token)::
 
-    {"epoch", "bearer", "model", "project", "status", "session"?, "elapsed_ms"?,
+    {"epoch", "bearer", "model", "project", "seat"?, "status", "session"?, "elapsed_ms"?,
      "usage_complete"?, "input", "output", "cacheRead", "cacheWrite"?}
 
+* ``seat`` is the sanitized ``x-anthropic-throttle-seat`` label the ``done`` log line
+  prints. The key is absent when the request carried no usable seat.
 * ``elapsed_ms`` is dispatch-to-finish time (queue wait excluded), the same
   span as the ``done`` log line. It lets a reader tell a request cut at a client
   deadline (a 499 near 300 s) from a quick cancel without joining the journal.
@@ -364,6 +366,7 @@ def record(
     project: str | None,
     status: int | None,
     captured: bytes | bytearray | None,
+    seat: str | None = None,
     tail: str | None = None,
     now: float | None = None,
     session: str | None = None,
@@ -387,6 +390,8 @@ def record(
             "project": project or "_direct",
             "status": status,
         }
+        if seat and seat != "-":  # seat_of answers "-" when the request named none
+            row["seat"] = seat
         if session:
             row["session"] = session  # hashed session key (session_affinity.derive_key)
         if elapsed_ms is not None:

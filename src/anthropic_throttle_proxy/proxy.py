@@ -6231,6 +6231,7 @@ async def _finalize(
             bearer=observed.get("bearer", bid),
             model=model_label,
             project=_project_of(request.headers),
+            seat=_seat_of(request.headers),
             session=_session_affinity.current_key(),
             status=final_status,
             captured=observed.get("captured", attempt.captured),
