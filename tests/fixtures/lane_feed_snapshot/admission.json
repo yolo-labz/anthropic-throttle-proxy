@@ -1,0 +1,72 @@
+{
+  "state": "open",
+  "allow": true,
+  "reason": "1/1 bearers serving",
+  "retry_after_s": 0.0,
+  "lane": {
+    "open": true,
+    "detail": "ok"
+  },
+  "saturation": {
+    "usable_bearers": 1,
+    "measured_bearers": 1,
+    "slots": 0,
+    "normal_inflight": 0,
+    "priority_inflight": 0,
+    "queued": 0,
+    "free": 0,
+    "measured": true,
+    "all_usable_bearers_would_park": false,
+    "queue_max_wait_s": 240.0,
+    "queue_admit_max_depth": 599,
+    "queue_admit": {
+      "service_time_s": 10.0,
+      "samples": 0,
+      "source": "bypass",
+      "slots": 24,
+      "free": 24,
+      "ahead": 0,
+      "admits_new_client": true,
+      "max_wait_s": 240.0,
+      "enforced": false,
+      "bypass_bearers": 1
+    }
+  },
+  "weekly_pacing": {
+    "mode": "off",
+    "burst": 0.035714,
+    "accounts": [
+      {
+        "label": "gmail",
+        "util_7d": 0.96,
+        "reset_7d": 1798837200,
+        "allowed_7d": 0.210628,
+        "law": "remaining",
+        "cap_per_h": 0.000291,
+        "burn_per_h": 0.006832,
+        "wait_s": 1800.0,
+        "ahead_by": 0.006512,
+        "state": "ahead",
+        "elapsed": 0.1813919081665063,
+        "observed_at": "2026-12-27T03:28:09Z",
+        "stale": false
+      }
+    ],
+    "fleet_pace": 5.2924,
+    "fleet_ahead": true,
+    "client_shares": {
+      "configured": {},
+      "enforced": false,
+      "phase": "observe-only"
+    },
+    "retry_after_s": null,
+    "weekly_tokens": {},
+    "burn": {
+      "666a53af": {
+        "long_24h": 9.5271,
+        "short_6h": 9.5271,
+        "firing": true
+      }
+    }
+  }
+}

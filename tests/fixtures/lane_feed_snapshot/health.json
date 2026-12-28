@@ -1,0 +1,16 @@
+{
+  "build": "/nix/store/pziyfyd61hz09vk1mdij69bpskzyr44f-throttler-gateway-0.1.0/lib/python3.14/site-packages/anthropic_throttle_proxy",
+  "version": "0.1.0",
+  "inflight": 1,
+  "queued": 0,
+  "served": 584,
+  "upstream_retries": 0,
+  "queue_mode": "off",
+  "upstream": "https://api.anthropic.com",
+  "upstream_egress_ok": true,
+  "upstream_egress_error": "",
+  "upstream_egress_last_check": 1798342094.28919,
+  "upstream_auth_ok": null,
+  "upstream_auth_error": "",
+  "upstream_auth_last_check": 0
+}
