@@ -136,6 +136,32 @@ def test_marked_stale_subscription_window_is_stale_even_when_recent():
     assert (row.state, row.used, row.denominator) == (ConstraintState.STALE, None, None)
 
 
+def test_reset_reaching_now_is_stale_not_expired():
+    """Equality boundary: ``reset_at == now`` satisfies ``reset <= now``, so the row is STALE.
+
+    Header dimensions read EXPIRED at the same reached reset (``_header_state``); the
+    subscription window keeps its own STALE verdict. THRTL-33 follow-up.
+    """
+    row = _row(_snap(subscription_window=[_entry(reset_at=_iso(NOW))]))
+    assert (row.state, row.used, row.denominator) == (ConstraintState.STALE, None, None)
+    assert row.reason == "Subscription window reset has passed"
+
+
+def test_observation_exactly_at_maximum_age_is_still_current():
+    """Equality boundary: ``now - observed > max_age`` is false at the limit itself (300 s)."""
+    at_limit = _row(_snap(subscription_window=[_entry(observed_at=_iso(NOW - 300))]))
+    assert (at_limit.state, at_limit.used, at_limit.denominator) == (
+        ConstraintState.CURRENT,
+        0.88,
+        1.0,
+    )
+    past_limit = _row(_snap(subscription_window=[_entry(observed_at=_iso(NOW - 301))]))
+    assert (past_limit.state, past_limit.reason) == (
+        ConstraintState.STALE,
+        "Subscription window observation exceeds its maximum observation age",
+    )
+
+
 @pytest.mark.parametrize("window", [None, []])
 def test_empty_registry_stays_unavailable_with_todays_reason(window):
     row = _row(_snap(subscription_window=window))

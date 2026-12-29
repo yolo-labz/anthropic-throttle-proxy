@@ -198,3 +198,75 @@ def test_invalid_observation_never_borrows_render_clock_or_source_claim(bad_cloc
     row = next(r for r in project_api_constraints(snap, now=NOW) if r.dimension == "requests")
     assert row.state == ConstraintState.UNKNOWN and row.remaining is row.denominator is None
     assert row.reset_at == "2026-11-28T16:31:00Z"
+
+
+# --- local concurrency: equality and zero-cap boundaries (THRTL-33 follow-up) ---
+
+_LOCAL_SCOPE = "local proxy (1 bearer limiter)"
+
+
+def _local_snapshot(inflight, limit):
+    return api_capacity.snapshot(
+        credits=("absent", {"schema": 1, "accounts": []}),
+        bearer_state={},
+        candidate_bid=None,
+        api_label="test",
+        now=NOW,
+        local_concurrency={
+            "observed_at": "2026-11-28T16:30:00Z",
+            "scope": _LOCAL_SCOPE,
+            "inflight": inflight,
+            "limit": limit,
+        },
+    )
+
+
+def _concurrency_row(snap):
+    return next(
+        r for r in project_api_constraints(snap, now=NOW) if r.kind == ConstraintKind.CONCURRENCY
+    )
+
+
+def test_inflight_at_limit_is_current_concurrency():
+    """``inflight == limit`` is a full but observed cap: CURRENT with both counts shown."""
+    row = _concurrency_row(_local_snapshot(inflight=4, limit=4))
+    assert (row.state, row.used, row.denominator, row.unit) == (
+        ConstraintState.CURRENT,
+        4,
+        4,
+        "slots",
+    )
+    assert row.remaining is None
+
+
+def test_zero_limit_is_unknown_concurrency_never_current_or_zero():
+    """``limit == 0`` fails the ``limit > 0`` gate: UNKNOWN with no counts."""
+    row = _concurrency_row(_local_snapshot(inflight=0, limit=0))
+    assert (row.state, row.reason) == (
+        ConstraintState.UNKNOWN,
+        "Concurrency counts are invalid or incomplete",
+    )
+    assert row.used is row.denominator is None
+
+
+def test_zero_cap_limiter_is_no_observation_so_the_kind_is_unavailable(monkeypatch):
+    """A zero-cap limiter never reaches that gate from the live source.
+
+    ``api_capacity._limiter_local_inputs`` returns ``{}`` for ``cap <= 0 or hard <= 0``,
+    so the snapshot carries no ``local_concurrency`` and the kind reads UNAVAILABLE.
+    """
+    from anthropic_throttle_proxy import config
+
+    class _ZeroCapLimiter:
+        @staticmethod
+        def snapshot():
+            return {"inflight": 0, "priority_inflight": 0, "max_concurrent": 0, "hard_max": 4}
+
+    monkeypatch.setattr(config, "bearer_limiters", {"bid": _ZeroCapLimiter()})
+    assert api_capacity._limiter_local_inputs(NOW) == {}
+    row = _concurrency_row(_snapshot({}))
+    assert (row.state, row.source, row.reason) == (
+        ConstraintState.UNAVAILABLE,
+        ConstraintSource.UNAVAILABLE,
+        "No admitted concurrency observation",
+    )
