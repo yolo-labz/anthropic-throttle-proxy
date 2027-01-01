@@ -13,7 +13,7 @@
 <body class="ov">
   <a class="skip" href="#tokens">Skip to the tables</a>
   <header>
-    <a class="ov-brand" href="/ui"><img src="/ui/static/favicon.svg?v={{ asset_v }}" alt="" width="24" height="24">Throttler</a>
+    <a class="ov-brand" href="/ui{{ focus_query }}"><img src="/ui/static/favicon.svg?v={{ asset_v }}" alt="" width="24" height="24">Throttler</a>
     {% include "partials/nav.html" %}
   </header>
   {# The source is written hourly, so these two tables load once per visit instead of every 30 s:
@@ -21,11 +21,11 @@
   <main id="tokens" tabindex="-1">
     <h1>Tokens</h1>
     {% if usage_panel_enabled is defined and usage_panel_enabled() %}
-    <section id="usage" class="table-panel" tabindex="0" aria-label="token usage" hx-get="/ui/usage" hx-trigger="load" hx-target="#usage" hx-swap="innerHTML">
+    <section id="usage" class="table-panel" tabindex="0" aria-label="token usage" hx-get="/ui/usage{{ focus_query }}" hx-trigger="load" hx-target="#usage" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>
     {% else %}
-    <p class="note">This gateway has no usage report.</p>
+    <p class="note">This gateway has no usage report.{% if focus_query %} Filtered usage unavailable. Retry when a report is configured.{% endif %}</p>
     {% endif %}
     <section id="cache" class="table-panel" tabindex="0" aria-label="prompt-cache health" hx-get="/ui/cache" hx-trigger="load, every 60s [!document.hidden]" hx-target="#cache" hx-swap="innerHTML">
       <p class="muted">Loading…</p>

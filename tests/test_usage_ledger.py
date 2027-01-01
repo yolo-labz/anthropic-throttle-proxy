@@ -27,6 +27,11 @@ START = {
 DELTA = {"type": "message_delta", "usage": {"output_tokens": 42}}
 _TAIL_9000 = _sse({"type": "message_delta", "usage": {"output_tokens": 9000}}).decode()
 BLOCK = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "x"}}
+MESSAGE = b'{"type":"message","id":"msg_a","stop_reason":"end_turn"}'
+START_A = {"type": "message_start", "message": {"id": "msg_a"}}
+START_B = {"type": "message_start", "message": {"id": "msg_b"}}
+STOP = {"type": "message_stop"}
+ERROR = {"type": "error", "error": {"type": "api_error"}}
 
 
 def _wait_for_writes(path, before, timeout=3.0):
@@ -99,6 +104,54 @@ def test_off_writes_nothing(ledger, monkeypatch):
     ul.record(bearer="abcd1234", model="m", project=None, status=200, captured=_sse(START, DELTA))
     time.sleep(0.2)
     assert not ledger.exists()
+
+
+@pytest.mark.parametrize(
+    ("captured", "tail", "expected"),
+    [
+        pytest.param(MESSAGE, None, True, id="json"),
+        pytest.param(b'{"type":"message","id":"msg_a"}', None, False, id="no-stop-reason"),
+        pytest.param(_sse(START_A, STOP), None, True, id="sse"),
+        pytest.param(bytearray(_sse(START_A)), _sse(DELTA, STOP).decode(), True, id="tail-stop"),
+        pytest.param(_sse(START_A, ERROR, STOP), None, False, id="error-before-stop"),
+        pytest.param(_sse(START_A, STOP), _sse(ERROR).decode(), False, id="error-after-stop"),
+        pytest.param(_sse(START_A), _sse(START_B, STOP).decode(), False, id="conflicting-ids"),
+        pytest.param(_sse(START, STOP), None, False, id="missing-id"),
+        pytest.param(_sse(START_A, DELTA), None, False, id="usage-without-stop"),
+        pytest.param(b"", None, False, id="status-alone"),
+    ],
+)
+def test_normal_inference_without_ledger(ledger, monkeypatch, captured, tail, expected):
+    monkeypatch.setattr(config, "USAGE_LEDGER_MODE", "off")
+    queued = []
+    monkeypatch.setattr(ul, "_enqueue", queued.append)
+
+    normal = ul.is_normal_inference(
+        status=200, captured=captured, tail=tail, eof=True, stream_error=False
+    )
+    assert normal is expected
+    assert not queued
+    assert not ledger.exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "eof", "stream_error", "expected"),
+    [
+        (299, True, False, True),
+        (199, True, False, False),
+        (300, True, False, False),
+        (503, True, False, False),
+        (200, None, False, False),
+        (200, False, False, False),
+        (200, True, None, False),
+        (200, True, True, False),
+    ],
+)
+def test_normal_inference_requires_clean_transport(status, eof, stream_error, expected):
+    normal = ul.is_normal_inference(
+        status=status, captured=MESSAGE, tail=None, eof=eof, stream_error=stream_error
+    )
+    assert normal is expected
 
 
 def test_writer_failure_never_raises(ledger, monkeypatch):

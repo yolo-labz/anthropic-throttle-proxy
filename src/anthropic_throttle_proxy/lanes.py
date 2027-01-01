@@ -23,12 +23,15 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import accounts as _accounts
+from . import lane_feed
 from .api_credits import normalize as normalize_api_credits
+from .usage_allocator import WeekSamples
 
 # Re-read no more than this often. The writer's timer is 900 s by default, so
 # even 5 s is wildly over-eager; it exists only so a 2 s dashboard poll does
@@ -559,7 +562,229 @@ def _registry_rows(raw: dict[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
-def _read(now: float, path: str | None = None) -> dict[str, Any]:
+def _published_feed(raw: dict, now: float) -> dict[str, Any]:
+    """Validate the v1 envelope before the evaluator (which expects builder output)."""
+    value = raw["laneFeed"]
+    if not isinstance(value, dict) or value.get("schema") != lane_feed.SCHEMA:
+        raise ValueError("unsupported lane feed")
+    interval = _pct(value.get("interval_seconds"))
+    rows = value.get("lanes")
+    if (
+        value.get("error") != ""
+        or not interval
+        or interval < 0
+        or interval != _pct(raw.get("intervalSeconds"))
+        or _pct(value.get("generated_at")) is None
+        or value["generated_at"] != lane_feed._ts(raw.get("generatedAt"))
+        or _pct(value.get("max_age_seconds")) != interval * lane_feed.STALE_INTERVALS
+        or _pct(value.get("quota_max_age_seconds")) != lane_feed.QUOTA_MAX_AGE_S
+        or value.get("low_used_percent") != lane_feed.LOW_USED_PERCENT
+        or not isinstance(rows, list)
+        or not all(isinstance(row, dict) for row in rows)
+        or "anthropic:proxy" not in {row["id"] for row in rows}
+        or len({row["id"] for row in rows}) != len(rows)
+    ):
+        raise ValueError("malformed lane feed")
+    # Evaluation refreshes derived fields, so check clocks before it can erase bad input.
+    for row in rows:
+        for limit in row["limits"]:
+            at = limit["forecast_end"]["at"]
+            if at is not None and _pct(at) is None:
+                raise ValueError("invalid forecast")
+    return lane_feed.evaluate_feed(value, now=now)
+
+
+def _readings(raw: dict, samples: WeekSamples) -> dict[str, list[tuple[float, float, float]]]:
+    """WeekSamples stores fractions. The feed takes percent points or absolute credits."""
+    series = {}
+    for row in raw["lanes"]:
+        if not isinstance(row, dict) or not isinstance(row.get("meters"), list):
+            continue
+        for meter in row["meters"]:
+            if not isinstance(meter, dict):
+                continue
+            key = f"{row.get('id')}:{meter.get('limitId')}"
+            points = samples.samples(key)
+            if points and points[-1][2] == _pct(meter.get("resetsAt")):
+                allowance = _pct(meter.get("allowance"))
+                scale = (
+                    allowance
+                    if allowance and allowance > 0 and _pct(meter.get("current")) is not None
+                    else 100
+                )
+                series[key] = [(t, fraction * scale, reset) for t, fraction, reset in points]
+    return series
+
+
+def _check_limit(limit: dict, kind: str, item: dict, feed: dict, now: float) -> None:
+    """The evaluator accepts builder output. Reject corrupt measurements, not just bad totals."""
+    gateway = kind == "anthropic"
+    if (
+        not isinstance(limit["id"], str)
+        or type(limit["unlimited"]) is not bool
+        or (limit["unlimited"] and kind != "copilot")
+        or limit["source"]["kind"] != ("gateway-admission" if gateway else "lane-report")
+        or not isinstance(limit["rate"], dict)
+        or not isinstance(limit["forecast_end"], dict)
+        or limit["unit"] not in lane_feed._UNITS
+    ):
+        raise ValueError("invalid limit")
+    reset = limit["reset"]
+    if reset["kind"] == "exact":
+        at = _pct(reset["at"])
+        if at is None or at <= 0:
+            raise ValueError("invalid reset")
+        datetime.fromtimestamp(at, UTC)  # must be representable by the renderer
+    elif reset["kind"] == "date only":
+        if lane_feed._date_reset(reset.get("date")) != reset:
+            raise ValueError("invalid reset date")
+    elif reset["kind"] != "none":
+        raise ValueError("invalid reset kind")
+    if limit["window"] is not None and (_pct(limit["window"]["seconds"]) or 0) <= 0:
+        raise ValueError("invalid window")
+    if limit["balance"] is not None and (
+        item["kind"] != "prepaid" or limit["unit"] != "money" or _pct(limit["balance"]) is None
+    ):
+        raise ValueError("invalid prepaid balance")
+    if limit["used"] is not None or limit["used_percent"] is not None:
+        used, total, pct = _pct(limit["used"]), _pct(limit["total"]), _pct(limit["used_percent"])
+        if (
+            used is None
+            or used < 0
+            or total is None
+            or total <= 0
+            or pct is None
+            or pct < 0
+            or pct > 100
+            or not math.isclose(pct, min(used / total * 100, 100), abs_tol=0.5)
+            or limit["unit"] not in {"percent", "credits", "requests"}
+        ):
+            raise ValueError("inconsistent usage")
+    if (
+        item["status"] != "Unknown"
+        and (limit["used"] is not None or limit["balance"] is not None or limit["unlimited"])
+        and not lane_feed._limit_clock_ok(
+            limit,
+            now=now,
+            max_age_s=feed["max_age_seconds"],
+            quota_max_age_s=feed["quota_max_age_seconds"],
+        )
+    ):
+        raise ValueError("unverified limit clock")
+
+
+def _check_evidence(item: dict, kind: str, feed: dict, now: float) -> None:
+    gateway = kind == "anthropic"
+    if (
+        item["source"] != ("gateway-admission" if gateway else "throttle-lanes")
+        or (type(item["gateway_up"]) is not bool if gateway else item["gateway_up"] is not None)
+        or type(item["quota_stale"]) is not bool
+        or (item["quota_stale"] and item["status"] != "Unknown")
+        or not isinstance(item["source_status"], str)
+        or (item["expires_at"] is not None and _pct(item["expires_at"]) is None)
+        or not isinstance(item["limits"], list)
+        or not item["limits"]
+        or item["kind"] != lane_feed._LANE_KIND_BY_PROVIDER[kind]
+    ):
+        raise ValueError("invalid lane evidence")
+    for limit in item["limits"]:
+        _check_limit(limit, kind, item, feed, now)
+
+
+def _raw_clocks_ok(row: dict) -> bool:
+    # The builder treats unparseable clocks as omitted. Explicit invalid values
+    # must not inherit report time or erase a reset.
+    if any(k in row and lane_feed._ts(row[k]) is None for k in ("sampledAt", "expires_at")):
+        return False
+    for meter in row.get("meters") or []:
+        if not isinstance(meter, dict):
+            return False
+        windows = meter.get("windows") or {}
+        for window in (meter, *windows.values()):
+            if isinstance(window, dict) and window.get("resetsAt") is not None:
+                if (_pct(window["resetsAt"]) or 0) <= 0:
+                    return False
+    return True
+
+
+def overview_rows(
+    raw: dict,
+    now: float,
+    samples: WeekSamples,
+    *,
+    admission: dict | None = None,
+    health: dict | None = None,
+) -> list[dict[str, Any]]:
+    """One snapshot, never a union of conflicting reads. Only absence enables v1 raw input."""
+    if type(raw.get("schema")) is not int or raw["schema"] != 1:
+        raise ValueError("unsupported report")
+    if "laneFeed" in raw:
+        feed = _published_feed(raw, now)
+    else:
+        rows = [
+            row if _raw_clocks_ok(row) else {**row, "status": "unknown"}
+            for row in raw["lanes"]
+            if isinstance(row, dict)
+        ]
+        feed = lane_feed.build_lane_feed(
+            {**raw, "lanes": rows},
+            now=now,
+            samples=_readings(raw, samples),
+            admission=admission,
+            health=health,
+        )
+    if feed["error"]:
+        raise ValueError("uncertified sample clock")
+    # Sanitizing a private alias into another identifier is not a safe join.
+    ids = {x["id"] for x in raw["lanes"] if isinstance(x, dict) and isinstance(x.get("id"), str)}
+    result = []
+    for item in feed["lanes"]:
+        # Reuse the report identity, not a published label, note or private account field.
+        lane_id = item["id"]
+        kind = lane_id.partition(":")[0]
+        if lane_id != "anthropic:proxy" and (kind == "anthropic" or lane_id not in ids):
+            continue
+        if kind not in _FAMILY:
+            continue
+        icon, provider = _PROVIDER[kind]
+        if (
+            item["provider"] != provider
+            or item["family"] != _FAMILY[kind]
+            or lane_feed._safe_id(lane_id, "") != lane_id
+            or lane_feed._safe_text(lane_id) != lane_id
+        ):
+            raise ValueError("lane identity mismatch")
+        try:
+            _check_evidence(item, kind, feed, now)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            item = {
+                "status": "Unknown",
+                "source_status": "unknown",
+                "reason": "Lane evidence unavailable",
+                "limits": [],
+            }
+        result.append(
+            {
+                "id": lane_id,
+                "kind": kind,
+                "icon": icon,
+                "provider": provider,
+                "family": _FAMILY[kind],
+                "identity": lane_feed._report_name(kind, lane_id),
+                "plan": lane_feed._safe_text(item.get("plan"), 48),
+                "status": item["source_status"],
+                "feed": item,
+            }
+        )
+    return result
+
+
+_Overview = Callable[[dict], list[dict[str, Any]]]
+
+
+def _read(
+    now: float, path: str | None = None, *, overview: _Overview | None = None
+) -> dict[str, Any]:
     path = report_path() if path is None else path
     if not path:
         return EMPTY
@@ -571,10 +796,16 @@ def _read(now: float, path: str | None = None) -> dict[str, Any]:
         return EMPTY
     if not isinstance(raw, dict) or not isinstance(raw.get("lanes"), list):
         return EMPTY
-    interval, age, error = _sample_clock(raw, now)
-    stale = age is not None and interval is not None and age > interval * _STALE_INTERVALS
-    lanes = _lane_rows(raw, stale=stale, error=error, now=now)
-    return {
+    try:
+        interval, age, error = _sample_clock(raw, now)
+        stale = age is not None and interval is not None and age > interval * _STALE_INTERVALS
+        # Keep the original observations for gauges, never the display projection.
+        lanes = _lane_rows(raw, stale=stale, error=error, now=now)
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+        if overview is None:
+            raise
+        return EMPTY
+    snapshot = {
         "lanes": lanes,
         "registry": _registry_rows(raw),
         "api_credits": normalize_api_credits(
@@ -591,6 +822,13 @@ def _read(now: float, path: str | None = None) -> dict[str, Any]:
         else None,
         "error": error,
     }
+    if overview is not None:
+        try:
+            snapshot["overview"] = overview(raw)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+            snapshot["overview"] = []
+            snapshot["error"] = "Lane feed unavailable: invalid or unsupported report."
+    return snapshot
 
 
 def _desktop_row(path: str, now: float) -> dict[str, Any]:
@@ -699,8 +937,8 @@ def plan_meter_used_percent(lane_id: str, now: float) -> float | None:
     return None
 
 
-def view(now: float) -> dict[str, Any]:
-    """Lane view for the dashboard. TTL-cached; empty when no report exists.
+def view(now: float, *, overview: _Overview | None = None) -> dict[str, Any]:
+    """TTL-cached lane view, or one uncached observation plus its overview projection.
 
     The cache expires on a bounded window, not on ``elapsed < TTL``: with the
     unbounded form a clock that moves BACKWARD (NTP step, a VM restored from
@@ -711,15 +949,17 @@ def view(now: float) -> dict[str, Any]:
     not freshness; it is a clock we cannot reason about.
     """
     global _cache
-    if _cache is not None and 0.0 <= now - _cache[0] < TTL_S:
+    # Never cache a reader-time verdict or expose it to a routing/metrics reader.
+    if overview is None and _cache is not None and 0.0 <= now - _cache[0] < TTL_S:
         return _cache[1]
-    snapshot = _read(now)
+    snapshot = _read(now, overview=overview)
+    display = snapshot.get("overview", [])
     # MiMo is sampled by the authenticated browser host, independently of the
     # local lane timer. Reuse the same reader so its own timestamp/cadence,
     # not another provider's successful refresh, decides freshness.
     mimo_path = os.environ.get("THROTTLE_MIMO_REPORT", "").strip()
     if mimo_path:
-        mimo = _read(now, mimo_path)
+        mimo = _read(now, mimo_path, overview=overview)
         plan_rows = [
             lane
             for lane in mimo["lanes"]
@@ -785,25 +1025,33 @@ def view(now: float) -> dict[str, Any]:
                     now,
                 )
             ]
+        ids = {_MIMO_PLAN_LANE_ID, _MIMO_TEAM_LANE_ID, _MIMO_TEAM_B_LANE_ID}
+        selected = plan_rows + team_rows + team_b_rows
         snapshot = {
             **snapshot,
-            "lanes": [
-                lane
-                for lane in snapshot["lanes"]
-                if lane["id"] not in {_MIMO_PLAN_LANE_ID, _MIMO_TEAM_LANE_ID, _MIMO_TEAM_B_LANE_ID}
-            ]
-            + plan_rows
-            + team_rows
-            + team_b_rows,
+            "lanes": [x for x in snapshot["lanes"] if x["id"] not in ids] + selected,
         }
+        if overview is not None:
+            # A missing or ambiguous independent report must not reveal the main file's copy.
+            by_id = {x["id"]: x for x in mimo.get("overview", [])}
+            display = [x for x in display if x["id"] not in ids]
+            for row in selected:
+                if row["status"] == "unknown" and row["sample_age_s"] is None:
+                    display.append(row)
+                elif row["id"] in by_id:
+                    display.append(by_id[row["id"]])
     desktop_path = os.environ.get("THROTTLE_MIMO_DESKTOP_REPORT", "").strip()
     if desktop_path:
+        desktop = _desktop_row(desktop_path, now)
         snapshot = {
             **snapshot,
             "lanes": [
                 lane for lane in snapshot["lanes"] if lane["id"] != "mimo:desktop-subscription"
             ]
-            + [_desktop_row(desktop_path, now)],
+            + [desktop],
         }
+        display = [x for x in display if x["id"] != desktop["id"]] + [desktop]
+    if overview is not None:
+        return {**snapshot, "overview": display}
     _cache = (now, snapshot)
     return snapshot

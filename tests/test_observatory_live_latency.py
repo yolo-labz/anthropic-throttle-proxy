@@ -277,3 +277,50 @@ def test_ssr_uses_named_keyboard_links_and_shared_exact_table_with_safe_labels()
     assert "#ob-live-latency-" in page
     with pytest.raises(ValueError, match="prefix"):
         build_live_latency_view(records, id_prefix='bad" prefix')
+
+
+@pytest.mark.parametrize(
+    ("observation", "impossible_total"), [(0.05, "100"), (0.75, "0.01"), (999.0, "1")]
+)
+def test_sum_feasibility_rejects_impossible_cumulative_totals(observation, impossible_total):
+    _, now = _pair(before=(), added=(observation,))
+    _field(now, "sum")["value"] = impossible_total
+    [record] = normalize_live_latency(now)
+    assert record["status"] == "error" and record["reason"]
+    assert record["count"] is None and record["sum_seconds"] is None
+    assert record["mean_seconds"] is None and not record["buckets"]
+
+
+def test_sum_feasibility_rejects_impossible_interval_with_valid_endpoints():
+    prev, now = _pair(before=(0.51,), added=(0.05,))
+    # Both totals fit their buckets, but the extra 0.39 s cannot fit in (0, 0.1].
+    _field(now, "sum")["value"] = "0.9"
+    [earlier] = normalize_live_latency(prev)
+    assert earlier["status"] == "measured" and earlier["sum_seconds"] == "0.51"
+    [record] = normalize_live_latency(now, previous=prev)
+    assert record["status"] == "measured"
+    assert record["count"] == "2" and record["sum_seconds"] == "0.9"
+    interval = record["interval"]
+    assert interval["status"] == "unavailable" and interval["reason"]
+    assert interval["count"] is None and interval["sum_seconds"] is None
+    assert not interval["bucket_counts"] and not interval["quantiles"]
+
+
+@pytest.mark.parametrize("observations", [(0.1,) * 257, (0.05, 999.0), (), (5e-324,), (0.75,)])
+def test_sum_feasibility_preserves_real_exporter_snapshots(observations):
+    prev, now = _pair(before=(), added=observations)
+    [record] = normalize_live_latency(now, previous=prev)
+    assert record["status"] == "measured"
+    assert record["interval"]["status"] == "measured"
+
+
+@pytest.mark.parametrize("observation", [0.05, 0.75])
+def test_sum_feasibility_preserves_real_exporter_cancellation(observation):
+    # Both increments round away at 1e16, even the one in the (0.5, 1] bucket.
+    prev, now = _pair(before=(1e16,), added=(observation,))
+    assert _field(prev, "sum")["value"] == _field(now, "sum")["value"]
+    [record] = normalize_live_latency(now, previous=prev)
+    assert record["status"] == "measured"
+    assert record["interval"]["status"] == "measured"
+    assert record["interval"]["count"] == "1"
+    assert record["interval"]["sum_seconds"] == "0"

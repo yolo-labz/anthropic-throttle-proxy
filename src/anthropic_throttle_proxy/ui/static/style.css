@@ -158,9 +158,34 @@ header {
 .brand .role { font-family: var(--mono); font-size: var(--fs-meta); color: var(--muted); }
 .config { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
 .site-nav { display: flex; flex-wrap: wrap; gap: 0.2rem; }
-.site-nav a { display: inline-flex; align-items: center; min-height: 2rem; padding: 0 0.8rem; border-radius: var(--radius-sm); color: var(--ctp-subtext1); font-size: var(--fs-body); text-decoration: none; }
+.site-nav a { display: inline-flex; align-items: center; min-height: 3rem; padding: 0 0.8rem; border-radius: var(--radius-sm); color: var(--ctp-subtext1); font-size: var(--fs-body); text-decoration: none; }
 .site-nav a:hover { color: var(--ctp-text); background: color-mix(in srgb, var(--ctp-surface0) 55%, transparent); }
-.site-nav a[aria-current="page"] { color: var(--ctp-text); background: var(--ctp-surface0); }
+.site-nav a[aria-current="page"] { color: var(--ctp-text); background: var(--ctp-surface0); text-decoration: underline; }
+.investigation :is(summary, a, input, select, button) { min-height: 3rem; }
+.investigation { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-title); }
+.investigation summary { cursor: pointer; padding-block: 0.75rem; }
+.investigation form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: end;
+  gap: 0.5rem;
+  max-width: 64rem;
+}
+.investigation label { min-width: 0; }
+.investigation label :is(input, select) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  color-scheme: dark;
+  font: inherit;
+  background: var(--panel);
+  color: var(--ctp-text);
+  border: var(--hairline-strong);
+  border-radius: var(--radius-sm);
+  padding-inline: 0.5rem;
+}
+.investigation a { display: inline-flex; align-items: center; margin-inline-end: 0.75rem; color: var(--accent); }
+:is(.site-nav, .investigation) :focus-visible { outline: 2px solid var(--ctp-teal); outline-offset: 2px; }
 .badge {
   font-family: var(--mono);
   font-size: var(--fs-meta);

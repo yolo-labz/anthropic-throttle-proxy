@@ -1,6 +1,48 @@
-{# The one navigation of the UI. `page` names the current entry. #}
+{# One native navigation tree, outside every HTMX swap. Observatory has its own query contract. #}
+{% set query = focus_query | default("") %}
+{% set source = source_choice | default(none) %}
+{% set gateway_query = focus.query(source) if source and focus is defined else query %}
 <nav class="site-nav" aria-label="Throttler">
-  {% for key, href, label in [("overview", "/ui", "Overview"), ("tokens", "/ui/tokens", "Tokens"), ("gateway", "/ui/gateway", "Gateway"), ("observatory", "/ui/observatory", "Observatory")] %}
+  {% for key, href, label in [
+    ("overview", "/ui" ~ query, "Overview"),
+    ("tokens", "/ui/tokens" ~ query, "Tokens"),
+    ("gateway", "/ui/gateway" ~ gateway_query, "Gateway"),
+    ("observatory", "/ui/observatory", "Observatory (separate filters)" if query else "Observatory")
+  ] %}
   <a href="{{ href }}"{% if page | default("") == key %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
+{% if focus is defined %}
+<div class="investigation">
+  <details>
+    <summary>Filters{% if focus.lane %} · {{ focus.lane }}{% endif %}{% if focus.start %} · {{ focus.start.strftime("%d/%m/%Y") }} – {{ focus.end.strftime("%d/%m/%Y") }} BRT{% endif %}</summary>
+    <form method="get" action="{{ focus_path }}" aria-label="Investigation filters" autocomplete="off">
+      {% if source %}<input type="hidden" name="source" value="{{ source }}">{% endif %}
+      <label>Provider
+        <select name="lane">
+          <option value="">All providers</option>
+          {% for lane in public_providers %}
+          <option value="{{ lane }}"{% if focus.lane == lane %} selected{% endif %}>{{ lane }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>From<input type="date" name="from" value="{{ focus.start or '' }}" aria-describedby="date-scope"></label>
+      <label>Through<input type="date" name="to" value="{{ focus.end or '' }}" aria-describedby="date-scope"></label>
+      <button type="submit">Apply filters</button>
+    </form>
+    <span id="date-scope">Both dates or neither · inclusive days in America/Recife.</span>
+  </details>
+  {% if query %}
+  <div>
+    {% if page == "tokens" %}
+    Cache health is unfiltered.
+    {% if focus.start %}<a href="/ui/tokens{% if focus.lane %}?lane={{ focus.lane }}{% endif %}">Use report window</a>{% endif %}
+    {% else %}
+    {{ "Live board" if page == "overview" else "Gateway" }} · unfiltered. Provider and date filters are unavailable here.
+    <a href="/ui/tokens{{ query }}">Check token report</a>
+    {% endif %}
+    <a href="{{ focus_path }}{% if source %}?source={{ source | urlencode }}{% endif %}">Clear filters</a>
+  </div>
+  {% endif %}
+</div>
+{% endif %}

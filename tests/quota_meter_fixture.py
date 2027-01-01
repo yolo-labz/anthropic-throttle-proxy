@@ -66,7 +66,7 @@ def isolated(monkeypatch):
     monkeypatch.delenv(quota.ENV, raising=False)
     monkeypatch.setenv(usage.ENV, str(_USAGE_FIXTURE))
     monkeypatch.setattr(usage, "_cache", {"key": None, "result": (None, None)})
-    monkeypatch.setattr(health, "_samples", lambda now: [])
+    monkeypatch.delitem(config.state, "observatory_last_successful_inference", raising=False)
     monkeypatch.setattr(history, "series", lambda: [])
     monkeypatch.setattr(config, "bearer_limiters", {})
 

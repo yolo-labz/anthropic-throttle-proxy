@@ -13,11 +13,43 @@
 <body class="ov">
   <a class="skip" href="#board">Skip to the lanes</a>
   <header>
-    <a class="ov-brand" href="/ui"><img src="/ui/static/favicon.svg?v={{ asset_v }}" alt="" width="24" height="24">Throttler</a>
+    <a class="ov-brand" href="/ui{{ focus_query }}"><img src="/ui/static/favicon.svg?v={{ asset_v }}" alt="" width="24" height="24">Throttler</a>
     {% include "partials/nav.html" %}
   </header>
-  {# Nothing inside #board takes focus, so a swap never steals it. A hidden tab does not poll. #}
-  <main id="board" tabindex="-1" hx-get="/ui/overview" hx-trigger="visibilitychange[!document.hidden] from:document, every 10s [!document.hidden]" hx-swap="innerHTML" hx-vals='{{ {"rev": asset_v} | tojson }}'>
+  <details class="investigation">
+    <summary>Compare workload · {{ plan.workload_percent }}% of current demand</summary>
+    <form method="get" action="/ui#plan" aria-label="Compare workload">
+      {% if focus.lane %}<input type="hidden" name="lane" value="{{ focus.lane }}">{% endif %}
+      {% if focus.start %}
+      <input type="hidden" name="from" value="{{ focus.start }}">
+      <input type="hidden" name="to" value="{{ focus.end }}">
+      {% endif %}
+      <label for="workload-percent">Workload (50–200%)
+        <input id="workload-percent" type="number" name="workload_percent" required
+               min="50" max="200" step="1" value="{{ plan.workload_percent }}">
+      </label>
+      <button type="submit">Compare with current use</button>
+    </form>
+  </details>
+  {# Keep the disclosure outside the swapped board. Focus the invoker even on touch;
+     showModal is the fallback for browsers without declarative commands. #}
+  {% set full_page = true %}
+  <details id="lane-evidence" hx-on:click="
+    const trigger = event.target.closest('button[commandfor]');
+    if (!trigger) return;
+    trigger.focus({preventScroll: true});
+    if (!('commandForElement' in trigger)) {
+      document.getElementById(trigger.getAttribute('commandfor')).showModal();
+    }">
+    <summary>Lane evidence</summary>
+    {% include "partials/lane_evidence.html" %}
+  </details>
+  {# Freeze both halves of the snapshot, including responses already in flight. #}
+  <main id="board" tabindex="-1" hx-get="/ui/overview"
+        hx-trigger="visibilitychange[!document.hidden] from:document, every 10s [!document.hidden]"
+        hx-on::before-request="if (document.getElementById('lane-evidence').open) event.preventDefault()"
+        hx-on::before-on-load="if (document.getElementById('lane-evidence').open) event.preventDefault()"
+        hx-swap="innerHTML" hx-vals='{{ {"rev": asset_v, "workload_percent": plan.workload_percent} | tojson }}'>
     {% include "partials/overview.html" %}
   </main>
 </body>

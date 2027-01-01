@@ -1,4 +1,7 @@
 {# The front page body: the answer, then every lane on one shared 7-day axis. Context: ui/overview.board(). #}
+{% if not full_page | default(false) %}
+  {% include "partials/lane_evidence.html" %}
+{% endif %}
 {% macro graph(lane) %}
 <span class="axis" aria-hidden="true">
   {% for t in board.ticks %}<i class="tick" style="left: {{ t.x }}%"></i>{% endfor %}
@@ -53,6 +56,22 @@
 {% endif %}
 
 <div class="below">
+  {% include "partials/plan.html" %}
+  <section id="value" aria-labelledby="value-title">
+    <h2 id="value-title">Accepted outcomes</h2>
+    <p class="note">VDO overview · independent of provider and date filters.</p>
+    {% if outcomes.count is not none %}
+    <p><strong>{{ outcomes.count }} verified objective{{ "" if outcomes.count == 1 else "s" }}</strong> · one per goal with an independent pass, not per pull request.</p>
+    {% else %}
+    <p>Unavailable: {{ outcomes.refusal }}.</p>
+    {% endif %}
+    {% if outcomes.generation %}
+    <p class="note">Generation <bdi>{{ outcomes.generation }}</bdi>.
+       {% if outcomes.observed_through %}Observed through {{ brt(outcomes.observed_through) }} BRT.{% endif %}
+       Published {{ brt(outcomes.published_at) }} BRT.
+       {% if outcomes.age_s is not none %}Age: {{ outcomes.age_s }} s{% if outcomes.max_age_s %} · limit {{ outcomes.max_age_s }} s{% endif %}.{% endif %}</p>
+    {% endif %}
+  </section>
   {% if board.traffic %}
   <section aria-labelledby="traffic-title">
     <h2 id="traffic-title">Through this gateway now</h2>

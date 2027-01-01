@@ -51,6 +51,7 @@ from .. import proxy as _proxy
 from ..billing_reconciliation import BillingEstimate, BillingSettlement, reconcile_billing
 from ..limiter import FairBearerLimiter
 from ..minimax import retry_after as _header_delay
+from . import accepted_outcomes, navigation, observatory_plan
 from . import auth as _auth
 from . import closure as _closure
 from . import observatory_compare as comparison
@@ -1064,9 +1065,12 @@ def _build_subscriptions(
     for lane in lanes_view.get("lanes") or []:
         # Anthropic is measured above, per account, from live bearer state. The
         # report's placeholder row for it carries no meter by construction.
-        if lane.get("kind") == "anthropic":
+        if lane.get("kind") == "anthropic" and "feed" not in lane:
             continue
-        rows.append(_lane_subscription_row(lane, now))
+        row = _lane_subscription_row(lane, now)
+        if "feed" in lane:
+            row["feed"] = lane["feed"]
+        rows.append(row)
 
     # Pace answers "will this last the window". Once the window has already
     # refused, it did not, and the columns become noise: account B rendered
@@ -1302,7 +1306,41 @@ def _account_pool_view(now: float) -> dict | None:
     }
 
 
-async def _collect_view(*, project: bool = True, source: str | None = None) -> dict[str, object]:
+def _overview_report(
+    raw: dict, *, now: float, accounts: list[dict], bearers: list[dict]
+) -> list[dict]:
+    """Supply only the local gateway evidence already available to this render."""
+    admission = health = None
+    if "laneFeed" not in raw and accounts:
+        # v1 defines ONE gateway sample. Never fan it out to individual accounts
+        # or substitute another account when the first observation is unusable.
+        first = accounts[0]
+        bid = first.get("bearer_id")
+        bearer = next((b for b in bearers if b["bearer_id"] == bid), None)
+        if (
+            bearer
+            and first.get("proxy_identity") == "unique"
+            and _account_status(first)[0] == "ok"
+            and not first.get("endpoint_err")
+            and _proxy.state["upstream_egress_ok"] is True
+            and not _window_stale(bearer.get("unified"), "reset_7d", now)
+        ):
+            snapshot = [{"bearer_id": bid, "label": "Claude"}]
+            states = _proxy._weekly_pacing_states(snapshot, now)
+            _proxy._stamp_observation(states, snapshot, now)
+            unified = bearer.get("unified") or {}
+            for field in ("util_5h", "reset_5h"):
+                states[0][field] = unified.get(field)
+            admission = {"weekly_pacing": {"accounts": states, "mode": _config.WEEKLY_PACING_MODE}}
+            health = {"upstream_egress_ok": _proxy.state["upstream_egress_ok"]}
+    return _lanes.overview_rows(
+        raw, now, _overview.LANE_SAMPLES, admission=admission, health=health
+    )
+
+
+async def _collect_view(
+    *, project: bool = True, source: str | None = None, overview_at: float | None = None
+) -> dict[str, object]:
     """Snapshot the proxy's globals into a JSON-safe view for the template.
 
     ``project=False`` returns the UNFILTERED view, before
@@ -1318,7 +1356,7 @@ async def _collect_view(*, project: bool = True, source: str | None = None) -> d
     # Collection runs in the background regardless of display hiding. A GET
     # must never acquire a collector lock or wait on an upstream network call.
     labels = _accounts.bearer_labels()
-    now = time.time()
+    now = time.time() if overview_at is None else overview_at
     bearers: list[dict[str, Any]] = []
     # _anon is the unauthenticated bypass slot (health checks, /metrics). It
     # has no account, no budget window and no retry state — a row of dashes
@@ -1413,9 +1451,18 @@ async def _collect_view(*, project: bool = True, source: str | None = None) -> d
         max_concurrent=_proxy.MAX_CONCURRENT,
         fleet=fleet_view,
     )
-    lanes_view = _lanes.view(now)
+    if overview_at is None:
+        lanes_view = _lanes.view(now)
+    else:
+        project_report = partial(_overview_report, now=now, accounts=accounts_view, bearers=bearers)
+        lanes_view = _lanes.view(now, overview=project_report)
     _publish_lane_gauges(lanes_view)
-    subscriptions = _build_subscriptions(accounts_view, lanes_view, now)
+    if overview_at is not None:
+        # Per-account evidence remains on /ui/gateway, separate from the feed count.
+        lanes_view = {**lanes_view, "lanes": lanes_view["overview"]}
+    subscriptions = _build_subscriptions(
+        [] if overview_at is not None else accounts_view, lanes_view, now
+    )
     subscriptions = _fleet_ui_config.decorate(
         subscriptions, ui_cfg, native_meters=_fleet_ui_config.native_codex_meters()
     )["rows"]
@@ -1489,28 +1536,65 @@ def _lane_samples(row: Mapping[str, Any], meter: Mapping[str, Any]) -> list[_ove
     return _overview.LANE_SAMPLES.samples(f"{row.get('id')}:{label}")
 
 
-async def _overview_context() -> dict[str, Any]:
-    view = await _collect_view()
+def _overview_plan(
+    resolver: Callable[[Mapping[str, Any]], ObservatoryInputs] | None, now: float, percent: int
+) -> observatory_plan.WorkloadPlan:
+    # This is a live, unfiltered read. Never send a usage pin, lane or date to the resolver.
+    try:
+        supplied = resolver({"frozen": False}) if resolver is not None else ObservatoryInputs()
+        return observatory_plan.overview_plan(
+            supplied.quota_history,
+            freshness=supplied.quota_freshness,
+            policy=supplied.forecast_policy,
+            workload_percent=percent,
+            now=now,
+        )
+    except Exception:  # an optional source cannot blank the board or expose its payload
+        return observatory_plan.unavailable(percent, "quota_provider_error")
+
+
+async def _overview_context(request: web.Request | None = None) -> dict[str, Any]:
+    percent = (
+        navigation.workload_percent(request) if request is not None else navigation.DEFAULT_WORKLOAD
+    )
+    resolver = request.app.get(OBSERVATORY_INPUTS) if request is not None else None
+    now = time.time()
+    view = await _collect_view(overview_at=now)
     path = _usage.summary_path()
     summary = (await asyncio.to_thread(_usage._read, path))[0] if path else None
-    board = _overview.board(view, _lane_samples, summary, time.time())
+    board = _overview.board(view, _lane_samples, summary, now)
     for row in board["models"]:
         row["text"] = _usage.compact(row["n"])
-    return {"board": board, "asset_v": _ASSET_V, "page": "overview"}
+    plan, outcomes = await asyncio.gather(
+        asyncio.to_thread(_overview_plan, resolver, now, percent),
+        asyncio.to_thread(accepted_outcomes.read_snapshot, now=datetime.fromtimestamp(now, UTC)),
+    )
+    return {
+        "board": board,
+        "asset_v": _ASSET_V,
+        "page": "overview",
+        "plan": plan,
+        "outcomes": outcomes,
+        "brt": _usage._brt,
+    }
 
 
 async def overview(request: web.Request) -> web.StreamResponse:
     """GET /ui — the front page: every lane on one 7-day axis."""
+    focus = navigation.selection(request)
     if "source" in request.query:  # bookmarks of the old page's workload picker
-        raise web.HTTPFound(request.rel_url.with_path("/ui/gateway", keep_query=True))
-    return aiohttp_jinja2.render_template("overview.html", request, await _overview_context())
+        raise web.HTTPFound(
+            "/ui/gateway" + focus.query(request.query["source"]), headers=navigation.HEADERS
+        )
+    return navigation.render("overview.html", request, await _overview_context(request), focus)
 
 
 async def overview_partial(request: web.Request) -> web.Response:
     """GET /ui/overview — the polled body; a tab from an older build is told to reload."""
     response = aiohttp_jinja2.render_template(
-        "partials/overview.html", request, await _overview_context()
+        "partials/overview.html", request, await _overview_context(request)
     )
+    response.headers.update(navigation.HEADERS)
     if request.query.get("rev", _ASSET_V) != _ASSET_V:
         response.headers["HX-Refresh"] = "true"
     return response
@@ -1518,16 +1602,16 @@ async def overview_partial(request: web.Request) -> web.Response:
 
 async def tokens(request: web.Request) -> web.Response:
     """GET /ui/tokens — the usage and cache tables, on their own page."""
-    return aiohttp_jinja2.render_template(
-        "tokens.html", request, {"asset_v": _ASSET_V, "page": "tokens"}
-    )
+    focus = navigation.selection(request)
+    return navigation.render("tokens.html", request, {"asset_v": _ASSET_V, "page": "tokens"}, focus)
 
 
 async def index(
     request: web.Request,
 ) -> web.Response:
     """GET /ui/gateway — the gateway's own traffic, routing and settings."""
-    return aiohttp_jinja2.render_template(
+    focus = navigation.selection(request)
+    return navigation.render(
         "dashboard.html",
         request,
         {
@@ -1536,6 +1620,7 @@ async def index(
             # Spec 378: the consumer panel exists only when its routes do.
             "consumers_view": _consumers.enabled(),
         },
+        focus,
     )
 
 
@@ -1863,7 +1948,7 @@ class ObservatoryInputs:
 
 
 # Only a trusted in-process owner may bind this. It is not a reader, auth grant,
-# or wire API; the installed application has no admitted provider for it yet.
+# or wire API. The live overview consumes only the admitted quota fields.
 OBSERVATORY_INPUTS: web.AppKey[Callable[[Mapping[str, Any]], ObservatoryInputs]] = web.AppKey(
     "observatory_admitted_inputs", Callable
 )

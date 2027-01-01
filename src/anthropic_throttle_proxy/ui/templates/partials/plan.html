@@ -1,0 +1,51 @@
+{# Never print a provider's free-form reason or account scope. #}
+{% set reasons = {
+  "quota_history_not_supplied": "no quota history supplied",
+  "quota_provider_error": "quota source failed",
+  "meter_log_disabled": "meter log disabled",
+  "meter_history_absent": "meter history missing",
+  "meter_scope_mismatch": "meter, time window or account scope does not match",
+  "account_scope_unbound": "no stable account binding",
+  "multiple_accounts": "history spans multiple accounts",
+  "stale_history": "stale meter history",
+  "source_time_in_future": "meter clock is ahead of this page",
+  "history_continuity_unknown": "incomplete history",
+  "insufficient_fit_span": "observation period too short",
+  "insufficient_observations": "too few observations",
+  "observation_gap": "gap in observations",
+  "duplicate_sample": "repeated reading",
+  "positive_rate_not_sustained": "no sustained rate",
+  "window_reset": "window reset during observation",
+  "reset_boundary": "reset boundary reached",
+  "projected_range_already_reached": "projected range already reached",
+  "projected_range_reaches_reset": "range reaches the reset",
+  "projected_range_exceeds_horizon": "range exceeds the forecast horizon",
+  "projected_range_below_clock_resolution": "range below clock resolution"
+} %}
+{% macro projection(result) %}
+  {% set fit = result.estimate %}
+  {% if fit %}
+    {{ "%g" | format(fit.eta_after_observation_s) }} s
+    ({{ "%g–%g" | format(*fit.uncertainty_after_observation_s) }} s)
+  {% elif result.state == "exhausted_at_observation" %}
+    Already exhausted at the last reading.
+  {% elif result.state == "no_depletion" %}
+    Usage was flat. No exhaustion time.
+  {% else %}
+    Unavailable: {{ reasons.get(result.reason, "meter history did not pass validation") }}.
+  {% endif %}
+{% endmacro %}
+<section id="plan" aria-labelledby="plan-title">
+  <h2 id="plan-title">Plan · 7-day subscription</h2>
+  <p class="note">Meter history for one account · {{ plan.coverage }} coverage. Provider and date filters do not apply.</p>
+  {% if plan.observed_at %}
+  <p><strong>{{ "%g" | format(plan.remaining_at_observation) }}% left</strong> · {{ plan.sample_count }} observations,
+     {{ brt(plan.observed_from) }} – {{ brt(plan.observed_at) }} BRT.
+     {% if plan.current.observed_reset_at %}Reset: {{ brt(plan.current.observed_reset_at) }} BRT.{% endif %}</p>
+  {% endif %}
+  <p>Current use: {{ projection(plan.current) }}</p>
+  {% if plan.current.estimate %}
+    <p>At {{ plan.workload_percent }}% workload: {{ projection(plan.scenario) }}</p>
+    <p class="note">Time to exhaustion from the last observation ({{ "%g" | format(plan.current.estimate.freshness.source_age_s) }} s ago). Ranges show observed rate sensitivity, not a confidence interval. Only future demand changes; the work mix stays fixed.</p>
+  {% endif %}
+</section>

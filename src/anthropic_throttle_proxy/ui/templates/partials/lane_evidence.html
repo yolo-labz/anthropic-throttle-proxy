@@ -1,0 +1,34 @@
+{# One response, two regions. IDs are local to this frozen snapshot, not account keys. #}
+<div id="lane-options"{% if not full_page | default(false) %} hx-swap-oob="innerHTML"{% endif %}>
+  {% set lanes = board.lanes + board.silent %}
+  {% if lanes %}
+  <p class="note">Updates paused. Collapse Lane evidence to resume.</p>
+  {% else %}
+  <p class="note">No lanes reported. Collapse Lane evidence to resume updates.</p>
+  {% endif %}
+  {% for lane in lanes %}
+  {% set label = lane.name ~ (" · " ~ lane.sub if lane.sub else "") %}
+  <button type="button" id="lane-trigger-{{ loop.index }}" aria-label="Evidence for {{ label }}"
+          aria-haspopup="dialog" command="show-modal" commandfor="lane-drawer-{{ loop.index }}">{{ label }}</button>
+  <dialog class="lane-drawer" id="lane-drawer-{{ loop.index }}" closedby="closerequest"
+          aria-labelledby="lane-heading-{{ loop.index }}">
+    <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    <div class="lane-facts" role="region" aria-labelledby="lane-heading-{{ loop.index }}" tabindex="0">
+      <h2 id="lane-heading-{{ loop.index }}">Evidence for {{ label }}</h2>
+      <dl>
+        <dt>Status</dt><dd>{{ "No reading" if lane.state == "unknown" else lane.state | capitalize }}</dd>
+        <dt>Remaining</dt><dd>{{ "%g%%" | format(lane.left) if lane.state != "unknown" and lane.left is not none else "Not reported" }}</dd>
+        <dt>Window</dt><dd>{{ lane.window or "Not reported" }}</dd>
+        <dt>Outlook (BRT)</dt><dd>{{ lane.when or "Not reported" }}</dd>
+        {% set detail = lane.why if lane.state == "unknown" else lane.detail %}
+        {% if detail %}<dt>Details</dt><dd>{{ detail }}</dd>{% endif %}
+        <dt>Source</dt><dd>This gateway’s subscription overview</dd>
+        <dt>Overview generated</dt><dd>{{ board.as_of ~ " BRT" if board.as_of else "Not reported" }}</dd>
+        {# The overview projection has no per-meter provenance or observation clock. #}
+        <dt>Meter source</dt><dd>Not reported</dd>
+        <dt>Observed at</dt><dd>Not reported</dd>
+      </dl>
+    </div>
+  </dialog>
+  {% endfor %}
+</div>

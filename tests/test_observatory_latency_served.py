@@ -30,9 +30,9 @@ def _page(monkeypatch):
     for module, name, value in (
         (usage, "_cache", {"key": None, "result": (None, None)}),
         (history, "series", lambda: []),
-        (health, "_samples", lambda now: []),
     ):
         monkeypatch.setattr(module, name, value)
+    monkeypatch.delitem(config.state, "observatory_last_successful_inference", raising=False)
     monkeypatch.delenv(auth.ENV, raising=False)
     monkeypatch.setenv(usage.ENV, str(FIXTURE))
 

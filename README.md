@@ -124,6 +124,25 @@ separate from independently sampled sources.
 or generate telemetry.** A `codex:c` row needs a lane probe that actually
 measures that account; YAML alone cannot complete that integration.
 
+### Workload and accepted outcomes
+
+On `/ui`, **Compare workload** takes an integer `workload_percent` from 50 to
+200 (default 200). The comparison scales only future demand at a fixed work
+mix. It uses the Observatory's admitted 7-day meter history for one stable
+account, not a provider filter or fleet total. Times start at the last
+observation. The range reflects observed burn rates, not statistical confidence.
+`THROTTLE_QUOTA_HISTORY=off` leaves the forecast unavailable.
+
+**Accepted outcomes** is opt-in. Set `THROTTLE_VDO_SNAPSHOT_PATH` to an
+approved local VDO overview, e.g. `~/.local/share/vdo-witness/current/snapshot.json`.
+Only the configured regular file is read (maximum 1 MiB, off the event loop).
+The top-level overview must identify the published `lake-…` generation and
+include observation and publication times. The count represents distinct
+independently verified objectives, not PRs, attempts or a usage ratio. The overview and its refresh
+check the generation and age again on every read. Missing, expired, invalid
+or rejected evidence is unavailable, never a zero or a previous good count.
+Neither panel is scoped to the investigation filters or changes routing.
+
 ### Combined output throughput
 
 The dial is exact generated output recorded at completion across **Pi turns on

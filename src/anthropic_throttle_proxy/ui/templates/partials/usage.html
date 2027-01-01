@@ -46,6 +46,9 @@
   {% if usage.state == "error" %}
   <p class="warn" role="status">usage summary unavailable · {{ usage.error }}</p>
   {% else %}
+  {% if focus_query %}
+  <p>Published window only{% if focus.lane %} · provider: {{ focus.lane }}{% endif %}{% if focus.start %} · within the selected dates, not a daily total{% endif %}. File counts cover the entire report.</p>
+  {% endif %}
   <div class="usage-head">
     <span class="usage-stale {{ 'crit' if usage.stale_level == 'invalid-source-time' else usage.stale_level }}" title="{{ usage.as_of_iso }}">data as of <b>{{ usage.as_of }}</b> BRT · {% if usage.stale_level == "invalid-source-time" %}invalid source time — stale{% else %}{{ usage.age }} ago{% if usage.stale_level == "crit" %} · stale{% elif usage.stale_level == "warn" %} · ageing{% endif %}{% endif %}</span>
     <span class="muted">written {{ usage.generated_at }} BRT</span>

@@ -1,24 +1,30 @@
-"""THRVIZ-019: production binding of the six operational health signals.
-
-Each test fails on the pre-change tree for one reason: nothing registered an
-``OBSERVATORY_INPUTS`` resolver, so the historical health section received
-``None`` and every signal rendered as unavailable.
-"""
+"""The six operational signals need independent evidence and source clocks."""
 
 import time
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from prometheus_client import CollectorRegistry, Counter, Gauge
 
-from anthropic_throttle_proxy import config, history
-from anthropic_throttle_proxy.ui import auth, routes, usage
+from anthropic_throttle_proxy import config, history, metrics
+from anthropic_throttle_proxy.ui import auth, observatory_live_metrics, routes, usage
 from anthropic_throttle_proxy.ui import observatory_health_inputs as binder
-from anthropic_throttle_proxy.ui.observatory_health import HealthSignal
+from anthropic_throttle_proxy.ui.observatory_health import HealthSignal, assess_operational_health
 from anthropic_throttle_proxy.ui.routes import _observatory_sections
 
-_REAL_SAMPLES = binder._samples
+_LAST_SUCCESS = "observatory_last_successful_inference"
+_SUCCESS = MappingProxyType(
+    {
+        "operation": "inference",
+        "settlement": "normal",
+        "generation": "900.25",
+        "observed_at": 980.0,
+        "published_at": 995.0,
+    }
+)
 _FIXTURE = (
     Path(__file__).resolve().parents[1] / "specs/380-usage-panel/usage-summary.v1.example.json"
 )
@@ -34,7 +40,10 @@ class Limiter:
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    monkeypatch.setattr(binder, "_samples", lambda now: [])
+    registry = CollectorRegistry()
+    Gauge("anthropic_proxy_start_time_seconds", "start", registry=registry).set(900.25)
+    monkeypatch.setattr(metrics, "REGISTRY", registry)
+    monkeypatch.delitem(config.state, _LAST_SUCCESS, raising=False)
     monkeypatch.setattr(history, "series", lambda: [])
     for key in ("upstream_egress_ok", "upstream_auth_ok"):
         monkeypatch.setitem(config.state, key, True)
@@ -111,20 +120,112 @@ def test_routing_eligibility_is_unknown_without_a_bearer(monkeypatch):
     assert HealthSignal.ROUTING_ELIGIBILITY not in found
 
 
-def test_only_nonzero_2xx_counters_are_inference_evidence(monkeypatch):
-    samples = [
-        {"name": "anthropic_requests_total", "labels": {"status": "200"}, "value": "4"},
-        {"name": "anthropic_requests_total", "labels": {"status": "429"}, "value": "9"},
-    ]
-    monkeypatch.setattr(binder, "_samples", lambda now: samples)
-    found = _evidence(binder.process_health_input(now=1000.0))
-    assert found[HealthSignal.SUCCESSFUL_INFERENCE].value is True
-    # A 4xx/5xx-only process has no positive inference evidence, and absence is
-    # not turned into a false claim.
-    monkeypatch.setattr(binder, "_samples", lambda now: samples[1:])
-    assert HealthSignal.SUCCESSFUL_INFERENCE not in _evidence(
-        binder.process_health_input(now=1000.0)
+@pytest.fixture
+def requests_total():
+    return Counter(
+        "anthropic_requests_total",
+        "HTTP requests",
+        ["method", "status", "model"],
+        registry=metrics.REGISTRY,
     )
+
+
+def _assert_inference_unknown():
+    bound = binder.process_health_input(now=1000.0)
+    assert HealthSignal.SUCCESSFUL_INFERENCE not in bound["evidence"]
+    reading = assess_operational_health(**bound)[HealthSignal.SUCCESSFUL_INFERENCE]
+    assert reading.current is None and reading.reason == "missing_evidence"
+    assert reading.freshness.state == "unknown" and reading.freshness.source_age_s is None
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "model"),
+    [
+        pytest.param("GET", "200", "unknown", id="oauth-telemetry-200"),
+        pytest.param("POST", "200", "unknown", id="unknown-model-200"),
+        pytest.param("POST", "200", "fixture", id="named-model-200"),
+        pytest.param("POST", "429", "fixture", id="pushback"),
+        pytest.param("POST", "503", "fixture", id="unavailable"),
+    ],
+)
+def test_request_counters_alone_cannot_prove_inference(requests_total, method, status, model):
+    # GET /api/oauth/usage and POST /v1/messages/count_tokens have no path label here.
+    requests_total.labels(method, status, model).inc(4)
+    _assert_inference_unknown()
+
+
+def test_normal_inference_can_have_an_unknown_model(monkeypatch, requests_total):
+    requests_total.labels("POST", "200", "unknown").inc()
+    event = MappingProxyType(_SUCCESS | {"observed_at": 900.25, "published_at": 900.25})
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, event)
+    bound = binder.process_health_input(now=900.25)
+    reading = assess_operational_health(**bound)[HealthSignal.SUCCESSFUL_INFERENCE]
+    assert reading.current is True
+    assert reading.freshness.generation == "900.25"
+    assert reading.freshness.source_age_s == 0
+
+
+def test_inference_keeps_both_clocks_and_goes_stale_on_repeated_reads(monkeypatch):
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, _SUCCESS)
+    resolve = binder.make_process_health_resolver(clock=lambda: now)
+    # At 30s the observation is stale even though publication is only 15s old.
+    for now, age, publication_age, state, current in (
+        (1000.0, 20, 5, "fresh", True),
+        (1009.0, 29, 14, "fresh", True),
+        (1010.0, 30, 15, "stale", None),
+        (1100.0, 120, 105, "stale", None),
+    ):
+        reading = assess_operational_health(**resolve({}).health)[HealthSignal.SUCCESSFUL_INFERENCE]
+        assert reading.evidence is not None and reading.evidence.value is True
+        assert reading.evidence.generation == "900.25"
+        assert (reading.evidence.observed_at, reading.evidence.published_at) == (980.0, 995.0)
+        assert reading.freshness.evaluated_at == now
+        assert reading.freshness.source_age_s == age
+        assert reading.freshness.publication_age_s == publication_age
+        assert reading.freshness.state == state
+        assert reading.current is current
+        assert config.state[_LAST_SUCCESS] is _SUCCESS
+
+
+@pytest.mark.parametrize("field", tuple(_SUCCESS))
+def test_incomplete_inference_is_unknown(monkeypatch, field):
+    event = dict(_SUCCESS)
+    del event[field]
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, MappingProxyType(event))
+    _assert_inference_unknown()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"operation": "oauth_telemetry"},
+        {"operation": "count_tokens"},
+        {"settlement": "error"},
+        {"generation": "899.25"},
+        {"generation": "900.250"},
+        {"generation": 900.25},
+        {"observed_at": 900.0},  # Before this process started.
+        {"observed_at": True},
+        {"observed_at": float("nan")},
+        {"published_at": float("inf")},
+        {"published_at": "995"},
+        {"published_at": 979.0},  # Before observation.
+        {"published_at": 1001.0},
+        {"observed_at": 1001.0, "published_at": 1001.0},
+    ],
+)
+def test_invalid_inference_cannot_fall_back_to_a_200(monkeypatch, requests_total, change):
+    requests_total.labels("POST", "200", "fixture").inc()
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, MappingProxyType(_SUCCESS | change))
+    _assert_inference_unknown()
+
+
+def test_inference_requires_a_mapping_and_a_live_generation(monkeypatch):
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, True)
+    _assert_inference_unknown()
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, _SUCCESS)
+    monkeypatch.setattr(metrics, "REGISTRY", CollectorRegistry())
+    _assert_inference_unknown()
 
 
 def test_ages_come_from_each_source_clock(monkeypatch):
@@ -148,16 +249,14 @@ def test_resolver_returns_bound_inputs_and_a_dead_source_costs_one_signal(monkey
     assert bound.health is not None and bound.health["now"] == 1000.0
     assert bound.workspace is None and bound.timeline is None
 
-    # A source that cannot be read costs its own signal, never the page.
-    monkeypatch.setattr(binder, "_samples", _REAL_SAMPLES)
+    # A missing process generation costs only inference, even with a retained success.
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, _SUCCESS)
 
     def gone(**_kwargs):
-        raise binder.live_metrics.MetricSnapshotError("registry gone")
+        raise observatory_live_metrics.MetricSnapshotError("registry gone")
 
-    monkeypatch.setattr(binder.live_metrics, "collect_process_inputs", gone)
-    assert HealthSignal.SUCCESSFUL_INFERENCE not in _evidence(
-        binder.process_health_input(now=1000.0)
-    )
+    monkeypatch.setattr(observatory_live_metrics, "collect_process_inputs", gone)
+    assert set(resolve({}).health["evidence"]) == {HealthSignal.CONFIGURATION}
 
 
 def test_the_live_process_binder_is_what_attach_ui_reads():
@@ -171,9 +270,9 @@ def test_the_live_process_binder_is_what_attach_ui_reads():
     assert time is not None
 
 
-async def _served_observatory():
+async def _served_observatory(now=1000.0):
     app = web.Application()
-    binder.attach_process_health(app, clock=lambda: 1000.0)
+    binder.attach_process_health(app, clock=lambda: now)
     routes.attach_ui(app)
     app.on_startup.clear()
     app.on_cleanup.clear()
@@ -204,13 +303,11 @@ async def test_served_observatory_health_renders_six_rows_with_evidence_and_age(
     monkeypatch.setitem(config.state, "upstream_auth_last_check", 990.0)
     monkeypatch.setattr(config, "bearer_limiters", {"a": Limiter(0.0)})
     monkeypatch.setattr(history, "series", lambda: [_point(985.0, served=3)])
-    monkeypatch.setattr(
-        binder,
-        "_samples",
-        lambda now: [
-            {"name": "anthropic_requests_total", "labels": {"status": "200"}, "value": "4"}
-        ],
-    )
+    monkeypatch.setitem(config.state, _LAST_SUCCESS, _SUCCESS)
+    bound = binder.process_health_input(now=1000.0)
+    inference = bound["evidence"][HealthSignal.SUCCESSFUL_INFERENCE]
+    assert "inference" in inference.source_ref.lower()
+    assert "counter" not in inference.source_ref.lower()
 
     status, page = await _served_observatory()
     assert status == 200
@@ -221,7 +318,7 @@ async def test_served_observatory_health_renders_six_rows_with_evidence_and_age(
         "authentication": ("upstream credential probe", "age 10s"),
         "observed activity": ("history ring: newest 30s window", "age 15s"),
         "routing eligibility": ("bearer wall state: 1 bearer(s)", "age 0s"),
-        "successful inference": ("2xx request counters: 1 status/model series", "age 0s"),
+        "successful inference": (inference.source_ref, "age 20s"),
     }
     for label, (evidence, age) in expected.items():
         row = _health_row(section, label)
@@ -231,8 +328,20 @@ async def test_served_observatory_health_renders_six_rows_with_evidence_and_age(
         assert "Freshness: fresh" in row
         assert age in row
 
+    status, page = await _served_observatory(now=1010.0)
+    assert status == 200
+    stale = _health_row(_health_section(page), "successful inference")
+    assert "Unavailable: age limit reached" in stale and "Yes" not in stale
+    assert f"Evidence: {inference.source_ref}" in stale
+    assert "Freshness: stale" in stale and "age 30s" in stale
 
-async def test_served_observatory_health_keeps_unknown_rows_without_evidence(monkeypatch):
+
+@pytest.mark.parametrize("telemetry", [False, True], ids=["cold", "oauth-telemetry-200"])
+async def test_served_observatory_health_keeps_unknown_rows_without_evidence(
+    monkeypatch, requests_total, telemetry
+):
+    if telemetry:
+        requests_total.labels("GET", "200", "unknown").inc()
     monkeypatch.delenv(auth.ENV, raising=False)
     monkeypatch.setenv(usage.ENV, str(_FIXTURE))
     monkeypatch.setattr(usage, "_cache", {"key": None, "result": (None, None)})

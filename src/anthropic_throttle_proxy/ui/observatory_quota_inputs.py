@@ -65,7 +65,7 @@ READ_BYTES = 512 * 1024
 POPULATION = "quota_meter_7d"
 MEASURE = "subscription_7d_used"
 UNIT = "percent"
-_METER_KEY = ("quota-meter", MEASURE, "7d")
+METER_KEY = ("quota-meter", MEASURE, "7d")
 _DIGEST = "sha256"
 NAMESPACE = "throttler-gateway-accounts"
 _ALIAS = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,95}")
@@ -352,7 +352,7 @@ def _admit(
         QuotaHistorySample(
             snapshot=QuotaSnapshot(
                 constraint_kind="subscription-window",
-                native_meter_key=_METER_KEY,
+                native_meter_key=METER_KEY,
                 account_scope=cast(Any, dict(account)),
                 unit=UNIT,
                 remaining=None,
@@ -408,8 +408,9 @@ class QuotaHistoryProvider:
         self._clock = clock
         self._path = path
         self._account = registry_account() if account is None else account
-        self._key: object = object()
-        self._analysis: _Admitted | _Withheld | None = None
+        # The overview worker and the Observatory can overlap. Publish one (key, value)
+        # pair so a new stat key can never qualify an old analysis, or vice versa.
+        self._cache: tuple[object, _Admitted | _Withheld | None] = (None, None)
 
     def _meter_path(self) -> Path | None:
         return self._path if self._path is not None else meter_recorder.default_path()
@@ -430,13 +431,13 @@ class QuotaHistoryProvider:
         if path is None:
             return _withheld_history(_Withheld("missing", "meter_log_disabled")), None, None
         key = self._stat_key(path)
-        found = self._analysis
+        cached_key, found = self._cache
         # The registry is read NOW: a rotated or removed credential drops the binding
         # even when the meter file has not changed.
         bound = isinstance(found, _Admitted) and dict(self._account(found.bearer)) == found.account
-        if key != self._key or found is None or not (bound or isinstance(found, _Withheld)):
-            found = self._analysis = _analyze(_load(path), self._account)
-            self._key = key
+        if key != cached_key or found is None or not (bound or isinstance(found, _Withheld)):
+            found = _analyze(_load(path), self._account)
+            self._cache = key, found
         if isinstance(found, _Withheld):
             return _withheld_history(found), None, None
         now = self._clock()

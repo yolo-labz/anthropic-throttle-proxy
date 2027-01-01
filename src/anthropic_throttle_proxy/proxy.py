@@ -51,6 +51,7 @@ import time
 import zlib
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -3348,6 +3349,80 @@ def _log_request_start(
     )
 
 
+_LAST_INFERENCE = "observatory_last_successful_inference"
+
+
+def _publish_completed_inference(
+    request: web.Request,
+    response: web.StreamResponse | None,
+    status: int | None,
+    captured: bytearray | None,
+) -> None:
+    """Observe only a clean return from the current send, never accumulated retry state.
+
+    A committed stream error can reach _finalize with status 200 and even a
+    successful write_eof. Neither transport calls this on its error path.
+    """
+    try:
+        if (
+            request.method != "POST"
+            or request.path != MESSAGES_PATH
+            or status is None
+            or not 200 <= status < 300
+            or not captured
+            or not isinstance(response, web.StreamResponse)
+            or not 200 <= response.status < 300
+            or not response.body_length  # aiohttp sets this only after write_eof succeeds
+            or _request_disconnected(request)
+        ):
+            return
+        observed_at = time.time()
+        started = M_START_TIME.collect()[0].samples[0].value
+        if not 0 < started <= observed_at < 2**53:
+            return
+
+        # Both pipes exhaust iter_any and finish the downstream write before
+        # returning successfully. Reuse the optional ledger tail only if it
+        # belongs to this exact buffer; never enable capture to get one.
+        evidence = request.get(usage_ledger.CAPTURE_KEY, {})
+        if evidence.get("captured") is not captured:
+            evidence = {}
+        if not usage_ledger.is_normal_inference(
+            status=status,
+            captured=captured,
+            tail=evidence.get("tail"),
+            eof=evidence.get("eof", True),
+            stream_error=evidence.get("error", False),
+        ):
+            return
+
+        from .ui.observatory_live_metrics import _decimal
+
+        generation = _decimal(str(started))
+        previous = config.state.get(_LAST_INFERENCE)
+        if (
+            previous
+            and previous["generation"] == generation
+            and previous["observed_at"] >= observed_at
+        ):
+            return
+        published_at = time.time()
+        if generation is None or not observed_at <= published_at < 2**53:
+            return
+        config.state[_LAST_INFERENCE] = MappingProxyType(
+            {
+                "operation": "inference",
+                "settlement": "normal",
+                "generation": generation,
+                "observed_at": observed_at,
+                "published_at": published_at,
+            }
+        )
+    except Exception:
+        # Observation must never turn a completed response into a retry.
+        return
+
+
 async def _try_forward(
     request: web.Request,
     headers: Mapping[str, str],
@@ -3438,6 +3513,7 @@ async def _try_forward(
             state["served"] += 1
         attempt.final_status = status
         attempt.response = response
+        _publish_completed_inference(request, response, status, captured)
         return response, None
     # A mid-stream upstream error (StreamCommittedError) leaves the 200 + partial
     # body already on the wire + write_eof'd. Preserve the committed response so
@@ -4672,7 +4748,7 @@ async def _keepalive_one_attempt(
         await asyncio.sleep(0.5)
         return None
 
-    return await _keepalive_attempt_verdict(
+    terminal = await _keepalive_attempt_verdict(
         sse_resp=sse_resp,
         attempt=attempt,
         bid=bid,
@@ -4683,6 +4759,9 @@ async def _keepalive_one_attempt(
         limiter=limiter,
         cancel_keepalive=cancel_keepalive,
     )
+    if terminal is not None:
+        _publish_completed_inference(request, terminal, status, captured)
+    return terminal
 
 
 async def _keepalive_wait_out_retry_after(

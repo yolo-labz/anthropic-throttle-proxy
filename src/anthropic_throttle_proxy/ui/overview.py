@@ -206,10 +206,53 @@ def _tight(meters: Sequence[dict[str, Any]], main: Mapping[str, Any] | None, now
     return ""
 
 
+def _feed_meters(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Adapt measured shares only. A prepaid balance isn't a percent of an allowance."""
+    meters = []
+    for limit in item["limits"]:
+        pct = limit.get("used_percent")
+        if pct is None or limit["unlimited"] or limit["used"] is None:
+            continue
+        reset = limit["reset"]
+        meters.append(
+            {
+                "label": limit["id"],
+                "pct": pct,
+                "resets_at": reset["at"] if reset["kind"] == "exact" else None,
+                "window_mins": limit["window"]["seconds"] / 60 if limit.get("window") else None,
+            }
+        )
+    return meters
+
+
+def _describe_feed(out, meters, main, now: float) -> None:
+    """Never turn a missing rate into 'not in use' or estimate past the feed's forecast."""
+    out["when"], out["detail"] = "Open", out["why"]
+    out["bars"] = _bars(now, None, None, closed=False)
+    if not main:
+        return
+    reset = main["resets_at"]
+    if reset and reset > now:
+        out["when"] = f"Resets {when(reset, now)}"
+        if reset < now + SPAN_S:
+            out["mark"] = _x(reset, now)
+    out["detail"] = " · ".join(filter(None, [_tight(meters, main, now), out["why"]]))
+
+
 def lane(row: Mapping[str, Any], samples_of: SamplesOf, now: float) -> dict[str, Any]:
     """Everything the page says about one lane."""
-    meters = _measured(row)
-    main, state = _main_meter(meters), _state(row, meters)
+    feed = row.get("feed")
+    if feed is None:
+        meters = _measured(row)
+        state = _state(row, meters)
+        why = str(row.get("detail") or "")
+    else:
+        state = feed["status"].lower()
+        why = feed["reason"]
+        if row.get("catalogue_only"):
+            state, why = "unknown", row["catalogue_reason"]
+        meters = [] if state == "unknown" else _feed_meters(feed)
+    main = _main_meter(meters)
     name, sub = _name(row)
     out: dict[str, Any] = {
         "id": row.get("id"),
@@ -224,12 +267,17 @@ def lane(row: Mapping[str, Any], samples_of: SamplesOf, now: float) -> dict[str,
         "detail": "",
         "empty_at": None,
         "back_at": None,
-        "why": str(row.get("detail") or ""),
+        "why": why,
     }
+    if feed is not None:
+        out["source"] = feed.get("source")
+        out["observed_at"] = feed.get("observed_at")
     if main is not None:
         out["left"] = max(0.0, 100.0 - main["pct"])
         out["window"] = _WINDOW_NAMES.get(int(_window_mins(main) or 0), "")
-    if state == "open":
+    if state == "open" and feed is not None:
+        _describe_feed(out, meters, main, now)
+    elif state == "open":
         _describe_open(out, meters, main, samples_of(row, main) if main else [], now)
     elif state in ("closed", "broken"):
         _describe_closed(out, row, meters, now)
@@ -371,7 +419,9 @@ def _attention(view: Mapping[str, Any], lanes: Sequence[dict[str, Any]]) -> list
     if view.get("fleet_ui_config_error"):
         out.append(f"Fleet UI configuration error: {view['fleet_ui_config_error']}")
     report = view.get("lanes") or {}
-    if report.get("lanes") and (report.get("stale") or report.get("error")):
+    if report.get("error") and not report.get("lanes"):
+        out.append(report["error"])
+    elif report.get("lanes") and (report.get("stale") or report.get("error")):
         out.append(f"The meter report is not current: {report.get('error') or 'it is too old'}.")
     out += [f"{x['name']}: {x['why'] or x['when']}" for x in lanes if x["state"] == "broken"]
     return out
@@ -433,13 +483,18 @@ def board(
 ) -> dict[str, Any]:
     """The template context of the front page."""
     every = [lane(row, samples_of, now) for row in view.get("subscriptions") or []]
-    shown = sorted((x for x in every if x["state"] != "unknown"), key=_order)
+    # The current table labels every non-open row "closed" for screen readers.
+    # Keep Low explicit in the answer, not in that binary table or the open count.
+    low = [x for x in every if x["state"] == "low"]
+    shown = sorted((x for x in every if x["state"] not in {"unknown", "low"}), key=_order)
     title, facts = headline(shown or every, now)
+    facts.extend(f"Low: {x['name']} · {x['why']}." for x in low)
     return {
         "title": title,
         "facts": facts,
         "attention": _attention(view, every),
         "lanes": shown,
+        "low": low,
         "silent": [x for x in every if x["state"] == "unknown"],
         "ticks": ticks(now),
         "traffic": _traffic(view),

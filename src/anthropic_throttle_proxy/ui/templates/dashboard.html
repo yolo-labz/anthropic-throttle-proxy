@@ -45,11 +45,12 @@
      the mechanism to an operator who had come here to read a number. #}
   <main>
     {% if workload_choices | default([]) %}
+    {% set filters = focus_query | default("") | replace("?", "&") %}
     <nav class="workload-picker" aria-label="Throughput source (display only)">
       <span>Throughput source:</span>
-      <a href="/ui/gateway?source=local"{% if not workload_label | default('') %} aria-current="page"{% endif %}>local</a>
+      <a href="/ui/gateway?source=local{{ filters }}"{% if not workload_label | default('') %} aria-current="page"{% endif %}>local</a>
       {% for name in workload_choices %}
-      <a href="/ui/gateway?source={{ name | urlencode }}"{% if workload_label | default('') == name %} aria-current="page"{% endif %}>{{ name }}</a>
+      <a href="/ui/gateway?source={{ name | urlencode }}{{ filters }}"{% if workload_label | default('') == name %} aria-current="page"{% endif %}>{{ name }}</a>
       {% endfor %}
       <span class="muted">display only · not inference routing</span>
     </nav>

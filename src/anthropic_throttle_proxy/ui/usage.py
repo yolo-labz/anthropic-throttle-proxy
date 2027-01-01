@@ -17,11 +17,13 @@ import time
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp_jinja2
 from aiohttp import web
 
 from .. import usage_summary as _us
+from . import navigation
 from .observatory_freshness import VIEW_MAX_AGE_S
 
 ENV = "THROTTLE_USAGE_SUMMARY_PATH"
@@ -169,7 +171,7 @@ def freshness(summary: _us.Summary, now: float) -> tuple[str, float]:
     return ("warn" if age >= STALE_WARN_S else "ok"), age
 
 
-def view(now: float | None = None) -> dict[str, Any]:
+def view(now: float | None = None, *, focus: navigation.Focus | None = None) -> dict[str, Any]:
     """Template context. ``state`` is ``hidden`` | ``error`` | ``ok``."""
     path = summary_path()
     if path is None:
@@ -177,6 +179,30 @@ def view(now: float | None = None) -> dict[str, Any]:
     summary, error = _read(path)
     if summary is None:
         return {"state": "error", "error": error}
+    # v1 has one coverage window and no row timestamps. Never slice, prorate or
+    # treat a report crossing midnight as a day's total. Some producers include
+    # the end instant, so both endpoints must be inside the requested days.
+    if focus and focus.start and focus.end:
+        try:
+            zone = ZoneInfo("America/Recife")
+        except ZoneInfoNotFoundError:
+            return {"state": "error", "error": "Recife time unavailable. Clear the dates."}
+        if not (
+            focus.start <= summary.window_start.astimezone(zone).date()
+            and summary.window_end.astimezone(zone).date() <= focus.end
+        ):
+            return {
+                "state": "error",
+                "error": (
+                    f"Cannot split the report ({_brt(summary.window_start)} – "
+                    f"{_brt(summary.window_end)} BRT). Widen or clear the dates."
+                ),
+            }
+    rows = summary.rows
+    if focus and focus.lane:
+        rows = [r for r in rows if r.provider == focus.lane]
+        if not rows:
+            return {"state": "error", "error": "No rows for this provider. Try another provider."}
     now = time.time() if now is None else now
     level, age = freshness(summary, now)
     return {
@@ -193,17 +219,20 @@ def view(now: float | None = None) -> dict[str, Any]:
         "files_skipped": summary.files_skipped,
         "rejected_rows": summary.rejected_rows,
         "columns": COLUMNS,
-        "turn": _section([r for r in summary.rows if r.role == "turn"]),
-        "compaction": _section([r for r in summary.rows if r.role == "compaction"]),
+        "turn": _section([r for r in rows if r.role == "turn"]),
+        "compaction": _section([r for r in rows if r.role == "compaction"]),
     }
 
 
 async def usage_partial(request: web.Request) -> web.Response:
     """GET /ui/usage — the polled panel body (empty when the env is unset)."""
-    if not enabled():
-        return web.Response(text="", content_type="text/html")
-    ctx = await asyncio.to_thread(view)
-    return aiohttp_jinja2.render_template(_TPL, request, {"usage": ctx})
+    focus = navigation.selection(request)
+    ctx = await asyncio.to_thread(view, focus=focus)
+    if ctx["state"] == "hidden":
+        if not focus.query():
+            return web.Response(text="", content_type="text/html", headers=navigation.HEADERS)
+        ctx = {"state": "error", "error": "No report configured. Clear filters or retry later."}
+    return navigation.render(_TPL, request, {"usage": ctx}, focus)
 
 
 def attach_usage(app: web.Application) -> None:

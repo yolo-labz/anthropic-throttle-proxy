@@ -20,14 +20,15 @@ Evidence rules, and why each one is honest:
   header signals already use for the history ring (``ui/signals.py``,
   ``age > 3 * RESOLUTION_S``). Nothing here invents a view-level freshness
   target; that stays open in THRVIZ-008.
-- Failed inference is never inferred from the absence of evidence: this binder
-  only reports a positive when a 2xx counter is actually non-zero.
+- Only a normally settled inference from this process generation is evidence
+  of success. A missing event leaves the signal unknown, not false.
 """
 
 from __future__ import annotations
 
+import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any
 
 from .. import config, history
@@ -45,10 +46,13 @@ _PROBE_MAX_AGE_S = 3 * max(1.0, config.UPSTREAM_HEALTH_INTERVAL)
 
 def _clock(value: object) -> float | None:
     """A usable source clock, or None. Booleans and epoch zero are not clocks."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if type(value) not in (int, float):
         return None
-    stamp = float(value)
-    return stamp if stamp > 0 else None
+    try:
+        stamp = float(value)
+    except OverflowError:
+        return None
+    return stamp if math.isfinite(stamp) and stamp > 0 else None
 
 
 def _configuration(now: float) -> HealthEvidence | None:
@@ -155,48 +159,49 @@ def _routing_eligibility(now: float) -> HealthEvidence | None:
     )
 
 
-def _inference(now: float, samples: Sequence[Mapping[str, Any]]) -> HealthEvidence | None:
-    """A non-zero 2xx request counter is the only positive inference evidence here."""
-    hits = 0
-    for sample in samples:
-        if sample.get("name") != "anthropic_requests_total":
-            continue
-        labels = sample.get("labels") or {}
-        status = labels.get("status")
-        if not isinstance(status, str) or not status.startswith("2"):
-            continue
-        try:
-            if float(sample.get("value") or 0) > 0:
-                hits += 1
-        except (TypeError, ValueError):
-            continue
-    if not hits:
+def _inference(now: float) -> HealthEvidence | None:
+    """Keep the completion's own clocks so a later poll cannot renew it."""
+    event = config.state.get("observatory_last_successful_inference")
+    if not isinstance(event, Mapping) or isinstance(event, MutableMapping):
+        return None
+    if event.get("operation") != "inference" or event.get("settlement") != "normal":
+        return None
+    observed = _clock(event.get("observed_at"))
+    published = _clock(event.get("published_at"))
+    evaluated = _clock(now)
+    if (
+        observed is None
+        or published is None
+        or evaluated is None
+        or not observed <= published <= evaluated
+    ):
+        return None
+
+    # The live collector, not the retained event, identifies this process.
+    try:
+        process = live_metrics.collect_process_inputs(source_key=SOURCE_KEY, observed_at=now)
+        generation = process.snapshot["generation"]
+        if type(generation) is not str or event.get("generation") != generation:
+            return None
+        started = float(generation)
+    except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+        return None
+    if not 0 < started <= observed:
         return None
     return HealthEvidence(
         signal=HealthSignal.SUCCESSFUL_INFERENCE,
         value=True,
-        source_ref=f"2xx request counters: {hits} status/model series",
+        source_ref="qualified inference completion event",
         scope=SCOPE,
-        observed_at=now,
-        published_at=now,
+        observed_at=observed,
+        published_at=published,
+        generation=generation,
     )
-
-
-def _samples(now: float) -> list[Mapping[str, Any]]:
-    """The same bounded process cut the live panel takes; failure means no evidence."""
-    try:
-        snapshot = live_metrics.collect_process_inputs(source_key=SOURCE_KEY, observed_at=now)
-    except (live_metrics.MetricSnapshotError, OSError, ValueError, KeyError, TypeError):
-        # A health binder reports the gap; it never takes the page down.
-        return []
-    found = snapshot.snapshot["samples"]
-    return [sample for sample in found if isinstance(sample, Mapping)]
 
 
 def process_health_input(*, now: float) -> dict[str, Any] | None:
     """The six-signal input for ``assess_operational_health``, or None if unbound."""
     points = history.series()
-    samples = _samples(now)
     evidence = {
         signal: item
         for signal, item in (
@@ -205,7 +210,7 @@ def process_health_input(*, now: float) -> dict[str, Any] | None:
             (HealthSignal.AUTHENTICATION, _authentication(now)),
             (HealthSignal.ACTIVITY, _activity(now, points)),
             (HealthSignal.ROUTING_ELIGIBILITY, _routing_eligibility(now)),
-            (HealthSignal.SUCCESSFUL_INFERENCE, _inference(now, samples)),
+            (HealthSignal.SUCCESSFUL_INFERENCE, _inference(now)),
         )
         if item is not None
     }

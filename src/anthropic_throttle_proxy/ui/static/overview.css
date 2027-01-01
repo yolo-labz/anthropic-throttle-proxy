@@ -33,6 +33,43 @@
 #tokens > section { margin-top: 1.2rem; }
 .ov .usage-title { margin: 1.1rem 0 0.3rem; }
 
+/* Lane evidence shares the board's snapshot. Leave the page scroller in place. */
+#board, #lane-evidence { overflow-wrap: anywhere; }
+#lane-evidence:not(:has(button)):not(:focus-within):not([open]) { display: none; }
+#lane-evidence summary { width: fit-content; min-height: 44px; padding-block: 0.7rem; color: var(--ctp-teal); cursor: pointer; }
+#lane-evidence button { min-height: 44px; min-width: 44px; max-width: 100%; overflow-wrap: anywhere; }
+#lane-options { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#lane-options .note { width: 100%; }
+/* Override the animated visibility without restarting the 35 s freshness clock. */
+#lane-evidence[open] ~ #board .live span { visibility: hidden !important; }
+#lane-evidence[open] ~ #board .live .lost { visibility: visible !important; }
+.lane-drawer {
+  position: fixed;
+  inset: 0 0 auto auto;
+  margin: 0;
+  padding: 0;
+  width: min(100%, 28rem);
+  max-width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-height: 100%;
+  border: var(--hairline);
+  color: var(--ctp-text);
+  background: var(--ctp-mantle);
+  overscroll-behavior: contain;
+}
+.lane-drawer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.lane-drawer::backdrop {
+  background: color-mix(in srgb, var(--ctp-crust) 55%, transparent);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.lane-drawer form { padding: 0.75rem 1rem; text-align: right; border-bottom: var(--hairline); }
+.lane-facts { min-width: 0; padding: 1rem; overflow: auto; overscroll-behavior: contain; }
+.ov .lane-facts:focus-visible { outline-offset: -4px; }
+.lane-facts dt { margin-top: 0.75rem; color: var(--ctp-subtext0); font-size: var(--ov-small); }
+.lane-facts dd { margin: 0; }
+
 /* ── the answer ─────────────────────────────────────────────────────── */
 .answer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.8rem 2rem; padding: clamp(1.3rem, 2.4cqi, 2.1rem) 0 0; }
 .answer p { margin: 0.7rem 0 0; max-width: 110ch; font-size: var(--ov-lead); line-height: 1.5; color: var(--ctp-subtext1); text-wrap: pretty; }
@@ -117,7 +154,8 @@
   .lanes thead th:not(.days) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .lanes tbody th { grid-area: lane; }
   .lanes td.num { grid-area: left; }
-  .lanes .days { grid-area: days; }
+  /* Reserve the last weekday label's width on the header and every matching track. */
+  .lanes .days { grid-area: days; padding-right: 2.5rem; }
   .lanes .next { grid-area: next; }
   .lanes td.num small { display: inline; margin-left: 0.4rem; }
   .axis b span { display: none; }

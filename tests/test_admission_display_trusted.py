@@ -20,10 +20,12 @@ from __future__ import annotations
 import socket
 import urllib.request
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import aiohttp
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 
 from anthropic_throttle_proxy import fleet_ui_config
 from anthropic_throttle_proxy.ui import routes
@@ -296,15 +298,12 @@ async def test_real_render_call_sites_perform_no_network_io(monkeypatch):
     _poison_network(monkeypatch)
     app = web.Application()
     routes.attach_ui(app)
-    request = SimpleNamespace(
-        app=app, config_dict=app, query={}, get=lambda key, default=None: None
-    )
 
-    page = await routes.index(request)
+    page = await routes.index(make_mocked_request("GET", "/ui/gateway", app=app))
     assert page.status == 200
     assert b"<html" in page.body.lower()
 
-    strip = await routes.stats_partial(request)
+    strip = await routes.stats_partial(make_mocked_request("GET", "/ui/stats", app=app))
     assert strip.status == 200
     assert b"local proxy view" in strip.body  # the status strip really rendered
 
@@ -333,24 +332,31 @@ async def test_existing_page_reloads_when_only_workload_changes(monkeypatch, new
     monkeypatch.setattr(fleet_ui_config, "load", lambda: config)
     app = web.Application()
     routes.attach_ui(app)  # no background tasks started
-    request = SimpleNamespace(app=app, config_dict=app, query={}, get=lambda *args: None)
-    page = await routes.index(request)
+
+    def poll(values):
+        return make_mocked_request("GET", "/ui/stats?" + urlencode(values), app=app)
+
+    page = await routes.index(make_mocked_request("GET", "/ui/gateway", app=app))
     assert page.status == 200
     assert old_workload + " workload" in unescape(page.text)
     parsed = Stats()
     parsed.feed(page.text)
     assert parsed.values["local"] == "false"
     assert parsed.values.get("workload") == old_workload
-    request.query = parsed.values
-    same = await routes.stats_partial(request)
+    # HX-Refresh reloads the gateway URL, not the status strip's private polling fields.
+    with pytest.raises(web.HTTPBadRequest):
+        await routes.index(
+            make_mocked_request("GET", "/ui/gateway?" + urlencode(parsed.values), app=app)
+        )
+    same = await routes.stats_partial(poll(parsed.values))
     assert "HX-Refresh" not in same.headers
 
     config["defaults"]["workload"] = new_workload
-    changed = await routes.stats_partial(request)
+    changed = await routes.stats_partial(poll(parsed.values))
     assert changed.status == 200
     assert changed.headers.get("HX-Refresh") == "true"
     # A full render installs the new header and polling values, ending reloads.
-    fresh_page = await routes.index(request)
+    fresh_page = await routes.index(make_mocked_request("GET", "/ui/gateway", app=app))
     assert old_workload + " workload" not in unescape(fresh_page.text)
     if new_workload:
         assert new_workload + " workload" in unescape(fresh_page.text)
@@ -358,10 +364,9 @@ async def test_existing_page_reloads_when_only_workload_changes(monkeypatch, new
     parsed.feed(fresh_page.text)
     assert parsed.values["workload"] == new_workload
     assert parsed.values["local"] == "false"
-    request.query = parsed.values
-    current = await routes.stats_partial(request)
+    current = await routes.stats_partial(poll(parsed.values))
     assert "HX-Refresh" not in current.headers
     # Legacy clients lacking the field retain the existing bare-GET contract.
-    del request.query["workload"]
-    bare = await routes.stats_partial(request)
+    del parsed.values["workload"]
+    bare = await routes.stats_partial(poll(parsed.values))
     assert "HX-Refresh" not in bare.headers

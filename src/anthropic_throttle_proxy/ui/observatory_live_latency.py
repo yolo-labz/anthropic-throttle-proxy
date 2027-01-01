@@ -11,7 +11,9 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Context, Decimal
+from fractions import Fraction
 from hashlib import sha256
+from itertools import pairwise
 from math import isfinite
 from typing import Any
 
@@ -26,6 +28,11 @@ _KINDS = {_BUCKET: "histogram_bucket", _SUM: "histogram_sum", _COUNT: "histogram
 # Prometheus spellings (e.g. 1.0 and 1), without float rounding or merging labels.
 _BOUNDS = ("0.1", "0.25", "0.5", "1", "2.5", "5", "10", "25", "60", "120", "300", "600", "+Inf")
 _FINITE_BOUNDS = {Decimal(bound): bound for bound in _BOUNDS[:-1]}
+# Sum bounds use the exporter's binary64 comparisons, not ideal decimal labels.
+_FINITE_UPPERS = tuple(Fraction.from_float(float(bound)) for bound in _BOUNDS[:-1])
+_LOWERS = (Fraction(0), *_FINITE_UPPERS)
+_EPSILON_DENOMINATOR = 2**52
+_SUBNORMAL_DENOMINATOR = 2**1073  # Two minimum binary64 subnormals per rounding step.
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
 _NOT_MEASURED = ("held", "error", "stale", "unavailable", "unknown")
@@ -181,6 +188,34 @@ def _unpack(snapshot: Mapping) -> list[dict]:
     return records
 
 
+def _disjoint_counts(cumulative: Sequence[int]) -> list[int]:
+    return [current - prior for prior, current in pairwise((0, *cumulative))]
+
+
+def _sum_uncertainty(total: Decimal, count: int) -> Fraction | None:
+    """Allow for binary64 accumulation and text round-tripping of nonnegative sums."""
+    steps = count + 4
+    # With r = steps * epsilon, allow r / (1 - r) of the reported sum.
+    # At r >= 1/2 the bound is too loose to infer a contradiction.
+    if steps >= _EPSILON_DENOMINATOR // 2:
+        return None
+    relative = Fraction(steps, _EPSILON_DENOMINATOR - steps)
+    return Fraction(total) * relative + Fraction(steps, _SUBNORMAL_DENOMINATOR)
+
+
+def _sum_feasible(disjoint: Sequence[int], total: Decimal, uncertainty: Fraction | None) -> bool:
+    if uncertainty is None:
+        return True
+    reported = Fraction(total)
+    lower = sum(n * b for n, b in zip(disjoint, _LOWERS, strict=True) if n)
+    if reported + uncertainty < lower:
+        return False
+    if disjoint[-1]:
+        return True  # The overflow bucket has no upper limit.
+    upper = sum(n * b for n, b in zip(disjoint[:-1], _FINITE_UPPERS, strict=True) if n)
+    return reported - uncertainty <= upper
+
+
 def _model_metrics(samples: Sequence[Mapping], source: str, clock: int | float) -> dict:
     states = {_sample_status(sample, source, clock, _KINDS[sample["name"]]) for sample in samples}
     state = next((state for state in _NOT_MEASURED if state in states), None)
@@ -214,27 +249,34 @@ def _model_metrics(samples: Sequence[Mapping], source: str, clock: int | float) 
             "status": "unavailable",
             "reason": "Histogram is missing its exact bucket set, independent count, or sum.",
         }
-    count, total = components[_COUNT], components[_SUM]
+    total = components[_SUM]
     cumulative = [buckets[bound] for bound in _BOUNDS]
     if (
         any(n != n.to_integral_value() for n in cumulative)
-        or any(a > b for a, b in zip(cumulative, cumulative[1:], strict=False))
-        or cumulative[-1] != count
-        or (count == 0 and total != 0)
+        or any(a > b for a, b in pairwise(cumulative))
+        or cumulative[-1] != components[_COUNT]
+        or (cumulative[-1] == 0 and total != 0)
     ):
         return {
             "status": "error",
             "reason": "Cumulative counts and independent histogram totals are inconsistent.",
         }
+    counts = [int(n) for n in cumulative]
+    count = counts[-1]
+    if not _sum_feasible(_disjoint_counts(counts), total, _sum_uncertainty(total, count)):
+        return {
+            "status": "error",
+            "reason": "Histogram duration sum is inconsistent with its bucket counts.",
+        }
     return {
         "status": "measured",
         "buckets": [
-            {"upper_bound_seconds": bound, "cumulative_count": str(int(n))}
-            for bound, n in zip(_BOUNDS, cumulative, strict=True)
+            {"upper_bound_seconds": bound, "cumulative_count": str(n)}
+            for bound, n in zip(_BOUNDS, counts, strict=True)
         ],
-        "count": str(int(count)),
+        "count": str(count),
         "sum_seconds": _text(total),
-        "mean_seconds": _mean(total, int(count)),
+        "mean_seconds": _mean(total, count),
     }
 
 
@@ -288,13 +330,11 @@ def _interval(before: dict, after: dict) -> dict:
         int(b["cumulative_count"]) - int(a["cumulative_count"])
         for a, b in zip(before["buckets"], after["buckets"], strict=True)
     ]
-    disjoint = [
-        current - prior for prior, current in zip([0, *cumulative[:-1]], cumulative, strict=True)
-    ]
-    count = int(after["count"]) - int(before["count"])
-    total = Context(prec=800).subtract(
-        Decimal(after["sum_seconds"]), Decimal(before["sum_seconds"])
-    )
+    disjoint = _disjoint_counts(cumulative)
+    before_count, after_count = int(before["count"]), int(after["count"])
+    before_total, after_total = Decimal(before["sum_seconds"]), Decimal(after["sum_seconds"])
+    count = after_count - before_count
+    total = Context(prec=800).subtract(after_total, before_total)
     if (
         any(n < 0 for n in disjoint)
         or cumulative[-1] != count
@@ -302,6 +342,14 @@ def _interval(before: dict, after: dict) -> dict:
         or (count == 0 and total != 0)
     ):
         return _no_interval("A counter decreased or the interval bucket deltas do not reconcile.")
+    # A small increment can round away when subtracting two large lifetime sums.
+    before_error = _sum_uncertainty(before_total, before_count)
+    after_error = _sum_uncertainty(after_total, after_count)
+    uncertainty = (
+        before_error + after_error if before_error is not None and after_error is not None else None
+    )
+    if not _sum_feasible(disjoint, total, uncertainty):
+        return _no_interval("Interval duration sum is inconsistent with its bucket deltas.")
     return {
         "status": "measured",
         "reason": None,

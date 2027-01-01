@@ -93,6 +93,9 @@ _UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
 _PROVIDER_ID = re.compile(r"^req_[A-Za-z0-9]{8,64}$")
 _SEEN_MAX = 8192
 _MAX_RESPONSES = 8
+# Match the bounded buffers in the two forwarding paths.
+_HEAD_BYTES = 1024 * 1024
+_TAIL_BYTES = 64 * 1024
 _seen_ids: OrderedDict[str, None] = OrderedDict()
 _seen_lock = threading.Lock()
 
@@ -120,22 +123,29 @@ def save_capture(request, upstream, captured: bytearray, tail: bytearray, error:
         _stats["dropped"] += 1
 
 
-def _events(text: str):
+def _events(text: str, *, strict: bool = False):
     for frame in text.replace("\r\n", "\n").split("\n\n"):
         data = "\n".join(
             line[5:].lstrip(" ") for line in frame.splitlines() if line.startswith("data:")
         )
+        if not data:  # Empty frames and keepalive comments.
+            continue
         try:
             event = json.loads(data)
         except ValueError:
+            if strict:
+                raise
             continue
         if isinstance(event, dict):
             yield event
+        elif strict:
+            raise ValueError("invalid SSE event")
 
 
-def _settlement(captured: bytes, tail: str | None) -> dict:
+def _settlement(captured: bytes, tail: str | None, *, strict: bool = False) -> dict:
     raw = inflate_capture(captured)
-    text = raw.decode("utf-8", "replace")
+    # A lossy decode can aid accounting but cannot prove a successful inference.
+    text = raw.decode("utf-8", "strict" if strict else "replace")
     identities = set()
     terminal, error = False, False
     if text.lstrip().startswith("{"):
@@ -149,17 +159,33 @@ def _settlement(captured: bytes, tail: str | None) -> dict:
             if message.get("type") == "message"
             else []
         )
-        terminal = bool(message.get("type") == "message" and message.get("stop_reason"))
+        reason = message.get("stop_reason")
+        terminal = bool(events and reason)
+        if strict and (not isinstance(reason, str) or not reason.strip()):
+            terminal = False
     else:
-        # Compressed tails start mid-member; never interpret them as plaintext.
-        events = _events(text + ("\n\n" + tail if raw is captured and tail else ""))
+        # Compressed tails start mid-member; short plaintext captures repeat the head.
+        if raw is captured and tail and not text.endswith(tail):
+            if strict and len(captured) == _HEAD_BYTES:
+                # A capped head can end mid-frame. Only its complete frames are evidence.
+                text = text.replace("\r\n", "\n").rpartition("\n\n")[0]
+            text += "\n\n" + tail
+        events = _events(text, strict=strict)
     for event in events:
         kind = event.get("type")
+        if strict and kind == "message_stop" and not identities:
+            raise ValueError("terminal before message start")
         if kind == "message_start":
             message = event.get("message")
             identity = message.get("id") if isinstance(message, dict) else None
-            if isinstance(identity, str) and 0 < len(identity) <= 256:
+            if (
+                isinstance(identity, str)
+                and 0 < len(identity) <= 256
+                and (not strict or identity.strip())
+            ):
                 identities.add(hashlib.sha256(identity.encode()).hexdigest())
+            elif strict:
+                raise ValueError("missing or invalid response identity")
         terminal = terminal or kind == "message_stop"
         error = error or kind == "error"
     return {
@@ -167,6 +193,40 @@ def _settlement(captured: bytes, tail: str | None) -> dict:
         "terminal_seen": terminal,
         "stream_error_seen": error,
     }
+
+
+def _clean_transport(status: int | None, eof: bool | None, stream_error: bool | None) -> bool:
+    return isinstance(status, int) and 200 <= status < 300 and eof is True and stream_error is False
+
+
+def _normal_terminal(metadata: dict) -> bool:
+    return bool(
+        metadata["response_id_hash"]
+        and metadata["terminal_seen"]
+        and not metadata["stream_error_seen"]
+    )
+
+
+def is_normal_inference(
+    *,
+    status: int | None = None,
+    captured: bytes | bytearray | None = None,
+    tail: str | None = None,
+    eof: bool | None = None,
+    stream_error: bool | None = None,
+) -> bool:
+    """Check an already identified inference response without consulting or writing the ledger."""
+    if (
+        not _clean_transport(status, eof, stream_error)
+        or not isinstance(captured, (bytes, bytearray))
+        or not 0 < len(captured) <= _HEAD_BYTES
+        or (tail is not None and (not isinstance(tail, str) or len(tail) > _TAIL_BYTES))
+    ):
+        return False
+    try:
+        return _normal_terminal(_settlement(bytes(captured), tail, strict=True))
+    except (ValueError, RecursionError):  # Malformed evidence or excessively nested JSON.
+        return False
 
 
 _queue: queue.Queue | None = None
@@ -398,22 +458,16 @@ def record(
             row["elapsed_ms"] = max(0, int(elapsed_ms))
         if correlation:
             row.update(correlation)
-        metadata = _settlement(bytes(captured or b""), tail)
+        body = bytes(captured or b"")
+        metadata = _settlement(body, tail)
         row.update(metadata, upstream_eof=eof)
         failed = bool(stream_error or metadata["stream_error_seen"] or (status and status >= 400))
-        normal = bool(
-            metadata["response_id_hash"]
-            and metadata["terminal_seen"]
-            and eof is True
-            and stream_error is False
-            and status
-            and 200 <= status < 300
-        )
+        normal = _clean_transport(status, eof, stream_error) and _normal_terminal(metadata)
         row["settlement"] = "error" if failed else "normal" if normal else "unknown"
         # Aborted work can still consume quota. Parsed counts are observed lower
         # bounds, never a billing guarantee or proof of a useful native terminal.
         if captured and (metadata["response_id_hash"] or (status and 200 <= status < 300)):
-            counts, complete = parse_usage(bytes(captured), tail)
+            counts, complete = parse_usage(body, tail)
             if counts is not None:
                 row.update(counts)
                 row["usage_complete"] = complete
@@ -468,4 +522,13 @@ def stats() -> dict:
     return dict(_stats)
 
 
-__all__ = ["MODES", "mode", "parse_mode", "parse_usage", "record", "write_rows", "stats"]
+__all__ = [
+    "MODES",
+    "is_normal_inference",
+    "mode",
+    "parse_mode",
+    "parse_usage",
+    "record",
+    "write_rows",
+    "stats",
+]
