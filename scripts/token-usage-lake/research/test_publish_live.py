@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -20,6 +21,7 @@ from unittest.mock import AsyncMock, patch
 import duckdb
 import publish_live as publisher
 import publish_snapshot as snapshot
+import s3client
 
 RUN_A = "aaaaaaaa-0000-4000-8000-000000000001"
 RUN_B = "bbbbbbbb-0000-4000-8000-000000000002"
@@ -69,10 +71,15 @@ class PublisherTests(unittest.TestCase):
         self.uploads = []
         self.store = self.root / "remote"
         self.store.mkdir()
+        self.calls = []
+        self.on_request = None
+        self.client = s3client.Store("fixture", "", "")
+        self.client._connection = self.connection
         self.addCleanup(patch.stopall)
         patch.object(publisher, "acquire", self.acquire).start()
+        patch.object(publisher.objectstore, "store", return_value=self.client).start()
+        self.publish_marts = publisher.objectstore.publish
         patch.object(publisher.objectstore, "publish", self.upload).start()
-        patch.object(publisher.objectstore, "download", self.download).start()
 
     def save_receipt(self):
         self.receipt_path.write_text(json.dumps(self.receipt, sort_keys=True))
@@ -88,17 +95,51 @@ class PublisherTests(unittest.TestCase):
         shutil.rmtree(remote.parent)
         return copied, proof
 
-    def upload(self, directory, base, generation, deep):
+    def upload(self, directory, base, generation, deep, **kwargs):
         self.assertTrue(deep)
-        target = self.store / generation
-        if not target.exists():
-            shutil.copytree(directory, target)
         self.uploads.append(generation)
-        return {"verified": True}
+        return self.publish_marts(directory, base, generation, deep=deep, **kwargs)
 
-    def download(self, target, base, generation, manifest):
-        shutil.copytree(self.store / generation, target)
-        return {"verified": True}
+    @staticmethod
+    def etag(path):
+        return '"' + hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest() + '"'
+
+    def connection(self):
+        # Keep the real request and signing paths. Only the HTTP connection is synthetic.
+        def send(method, uri, body, headers):
+            self.assertTrue(uri.startswith("/bucket/marts/"))
+            path = self.store / uri.removeprefix("/bucket/marts/")
+            for name in ("if-match", "if-none-match"):
+                if name in headers:
+                    self.assertIn(f";{name};", headers["Authorization"])
+            status, metadata, payload = self.respond(method, path, body, headers)
+            conn.getresponse = lambda: SimpleNamespace(
+                status=status, getheaders=metadata.items, read=lambda: payload
+            )
+
+        conn = SimpleNamespace(request=send, close=lambda: None)
+        return conn
+
+    def respond(self, method, path, body, headers):
+        self.calls.append((method, path))
+        if self.on_request:
+            self.on_request(method, path)
+        if method == "DELETE":
+            path.unlink(missing_ok=True)
+            return 204, {}, b""
+        if method == "PUT":
+            if headers.get("if-none-match") == "*" and path.exists():
+                return 412, {}, b""
+            if "if-match" in headers and (
+                not path.exists() or self.etag(path) != headers["if-match"]
+            ):
+                return 412, {}, b""
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(body)
+        if not path.exists():
+            return 404, {}, b""
+        metadata = {"Content-Length": str(path.stat().st_size), "ETag": self.etag(path)}
+        return 200, metadata, path.read_bytes() if method == "GET" else b""
 
     def first_publish(self):
         result = publisher.publish(self.settings)
@@ -399,6 +440,193 @@ class PublisherTests(unittest.TestCase):
             "download", OSError, "fixture", side_effect=OSError("fixture")
         )
 
+    def prepare_promotion(self):
+        self.state.mkdir()
+        (self.state / "publish-retention-pins.json").write_text("[]")
+        self.first_publish()
+        self.registry = self.state / "publish-retention-managed.json"
+        self.managed = self.registry.read_bytes()
+        self.latest = self.store / "latest.json"
+        self.previous = self.latest.read_bytes()
+        self.remote = self.store / "lake-bbbbbbbb"
+        self.next_receipt()
+        self.calls.clear()
+
+    def assert_held(self):
+        self.assert_prior()
+        self.assertEqual(self.registry.read_bytes(), self.managed)
+        self.assertFalse(any(method in ("PUT", "DELETE") for method, _ in self.calls))
+
+    def interrupt_pointer(self):
+        def stop(method, path):
+            if (method, path) == ("PUT", self.latest):
+                raise KeyboardInterrupt
+
+        self.on_request = stop
+        with self.assertRaises(KeyboardInterrupt):
+            publisher.publish(self.settings)
+        self.on_request = None
+        self.assertTrue((self.remote / "manifest.json").exists())
+        self.assert_prior()
+        self.calls.clear()
+
+    def test_bad_manifest_put_cannot_disconnect_the_previous_generation(self):
+        self.prepare_promotion()
+        respond = self.respond
+
+        def corrupt(method, path, body, headers):
+            if (method, path) == ("PUT", self.remote / "manifest.json"):
+                body = b"{}"
+            return respond(method, path, body, headers)
+
+        with patch.object(self, "respond", corrupt), self.assertRaisesRegex(ValueError, "content"):
+            publisher.publish(self.settings)
+        self.assertNotIn(("PUT", self.latest), self.calls)
+        self.assertEqual(self.latest.read_bytes(), self.previous)
+        self.assert_prior()
+
+    def test_interrupted_put_preserves_previous_remote_pointer(self):
+        self.prepare_promotion()
+        self.interrupt_pointer()
+        self.assertEqual(self.latest.read_bytes(), self.previous)
+
+    def test_retry_cannot_accept_or_rewrite_an_unproven_pointer(self):
+        self.prepare_promotion()
+        self.interrupt_pointer()
+        # Include the historical failure after DELETE, before the replacement PUT.
+        intended = (self.state / "marts/lake-bbbbbbbb/latest.json").read_bytes()
+        for value in (
+            None,
+            self.previous,
+            b"{",
+            intended.replace(b"lake-bbbbbbbb", b"lake-cccccccc"),
+            intended.replace(b"manifest_sha256", b"other"),
+            intended.replace(json.loads(intended)["manifest_sha256"].encode(), b"0" * 64),
+            intended.replace(b"{", b'{"run_id":"lake-cccccccc",'),
+        ):
+            with self.subTest(value=value):
+                if value is None:
+                    self.latest.unlink(missing_ok=True)
+                else:
+                    self.latest.write_bytes(value)
+                with self.assertRaises((ValueError, s3client.StoreError)):
+                    publisher.publish(self.settings)
+                self.assert_held()
+                self.assertEqual(self.latest.read_bytes() if self.latest.exists() else None, value)
+                self.assertFalse((self.state / "mirror/lake-bbbbbbbb").exists())
+
+    def interrupt_mirror(self):
+        with patch.object(publisher.objectstore, "download", side_effect=OSError("stop")):
+            with self.assertRaisesRegex(OSError, "stop"):
+                publisher.publish(self.settings)
+        self.assert_prior()
+        self.calls.clear()
+
+    def test_retry_race_during_deep_or_mirror_get_cannot_advance_local_state(self):
+        self.prepare_promotion()
+        self.interrupt_mirror()
+        intended = self.latest.read_bytes()
+        newer = intended.replace(b"lake-bbbbbbbb", b"lake-cccccccc")
+        target = ("GET", self.remote / snapshot.PRODUCER_RECEIPT)
+        for read in (1, 2):
+            self.calls.clear()
+            self.latest.write_bytes(intended)
+
+            def race(method, path, read=read):
+                if (method, path) == target and self.calls.count(target) == read:
+                    self.latest.write_bytes(newer)
+
+            self.on_request = race
+            with self.subTest(read=read), self.assertRaisesRegex(ValueError, "latest.json"):
+                publisher.publish(self.settings)
+            self.assert_held()
+            self.assertEqual(self.calls.count(target), read)
+            self.assertEqual(self.latest.read_bytes(), newer)
+
+    def test_fresh_publish_reads_each_body_before_and_after_commit(self):
+        self.prepare_promotion()
+        self.assertEqual(publisher.publish(self.settings)["state"], "published")
+        marker = self.calls.index(("PUT", self.remote / "manifest.json"))
+        switch = self.calls.index(("PUT", self.latest))
+        self.assertLess(marker, switch)
+        self.assertNotIn(("DELETE", self.latest), self.calls)
+        for body in [*self.remote.glob("*.parquet"), self.remote / snapshot.PRODUCER_RECEIPT]:
+            first, second = [i for i, op in enumerate(self.calls) if op == ("GET", body)]
+            self.assertLess(first, marker)
+            self.assertLess(switch, second)
+
+    def test_retry_rechecks_all_ten_bodies_twice_without_upload(self):
+        self.prepare_promotion()
+        self.interrupt_mirror()
+        self.assertEqual(publisher.publish(self.settings)["state"], "published")
+        bodies = sorted(self.remote.glob("*.parquet")) + [self.remote / snapshot.PRODUCER_RECEIPT]
+        self.assertEqual(len(bodies), 10)
+        reads = [p for method, p in self.calls if method == "GET" and p in bodies]
+        self.assertEqual(reads, bodies * 2)
+        self.assertFalse(any(method in ("PUT", "DELETE") for method, _ in self.calls))
+        self.assertIn("lake-bbbbbbbb", json.loads(self.registry.read_bytes()))
+        self.calls.clear()
+        self.assertEqual(publisher.publish(self.settings)["state"], "unchanged")
+        self.assertEqual(self.calls, [])
+
+    def test_both_gets_detect_changed_bytes_despite_matching_metadata(self):
+        self.prepare_promotion()
+        self.interrupt_mirror()
+        target = ("GET", self.remote / snapshot.PRODUCER_RECEIPT)
+        respond = self.respond
+        for read, error in ((1, "sha256 mismatch"), (2, "downloaded bytes")):
+            self.calls.clear()
+
+            def corrupt(method, path, *args, read=read):
+                status, metadata, body = respond(method, path, *args)
+                metadata["X-Amz-Version-Id"] = "null" if read == 1 else "same"
+                if (method, path) == target and self.calls.count(target) == read:
+                    body = b"!" + body[1:]
+                return status, metadata, body
+
+            with self.subTest(read=read), patch.object(self, "respond", corrupt):
+                with self.assertRaisesRegex(ValueError, error):
+                    publisher.publish(self.settings)
+                self.assert_held()
+                self.assertFalse((self.state / "mirror/lake-bbbbbbbb").exists())
+
+    def test_no_pointer_put_without_the_predecessor_and_its_validator(self):
+        latest = self.store / "latest.json"
+        for current, tag in ((None, ""), (b"newer", None), (b"prior", ""), (b"prior", '"null"')):
+            with self.subTest(current=current, tag=tag):
+                if current is not None:
+                    latest.write_bytes(current)
+                self.calls.clear()
+                validator = self.etag(latest) if tag is None else tag
+                with patch.object(self, "etag", return_value=validator):
+                    with self.assertRaises((ValueError, s3client.StoreError)):
+                        self.client.put_if_current("bucket", "marts/latest.json", b"next", b"prior")
+                self.assertEqual(self.calls, [("GET", latest)])
+
+    def assert_competing_put_wins(self):
+        latest = self.store / "latest.json"
+
+        def race(method, path):
+            if (method, path) == ("PUT", latest):
+                latest.write_bytes(b"winner")
+
+        self.on_request = race
+        with self.assertRaises(s3client.StoreError) as error:
+            publisher.publish(self.settings)
+        self.assertEqual(error.exception.status, 412)
+        self.assertEqual(latest.read_bytes(), b"winner")
+        self.assertEqual(self.calls.count(("PUT", latest)), 1)
+
+    def test_initial_pointer_creation_cannot_overwrite_a_racing_writer(self):
+        self.assert_competing_put_wins()
+        self.assertFalse((self.state / "publish-state.json").exists())
+
+    def test_concurrent_pointer_put_cannot_replace_a_winner(self):
+        self.prepare_promotion()
+        self.assert_competing_put_wins()
+        self.assert_prior()
+        self.assertEqual(self.registry.read_bytes(), self.managed)
+
     def test_backward_or_ambiguous_run_refused(self):
         self.first_publish()
         self.receipt["run_id"] = RUN_B
@@ -434,7 +662,7 @@ class PublisherTests(unittest.TestCase):
     def test_receipt_download_failure_preserves_pointer_and_retry_recovers(self):
         self.first_publish()
         self.next_receipt()
-        download = self.download
+        download = publisher.objectstore.download
 
         def tamper(target, base, generation, manifest):
             download(target, base, generation, manifest)
@@ -559,8 +787,6 @@ class PublisherTests(unittest.TestCase):
 
 class TransportTests(unittest.TestCase):
     def test_receipt_transfer_verifies_exact_bytes_and_cleans_remote_pair(self):
-        import hashlib
-
         source = snapshot.CHECKPOINT_PARENT / "token-marts-checkpoint-owned" / "source.duckdb"
         database, receipt = b"database fixture", b' { "accepted": true }\n'
         proof = {

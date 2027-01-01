@@ -243,9 +243,10 @@ def verify_marts(directory, expected=None):
 
 
 def prior_generation(state, receipt, proof):
+    """Return an unchanged run or the verified predecessor for a forward promotion."""
     pointer = state / "publish-state.json"
     if not pointer.exists():
-        return None
+        return None, None
     prior = json.loads(pointer.read_text())
     old = verify_marts(state / "marts" / prior["generation"])
     old_proof = old["provenance"]
@@ -265,12 +266,12 @@ def prior_generation(state, receipt, proof):
             != proof["receipt_sha256"]
         ):
             raise ValueError("producer reused a run identity")
-        return prior
+        return prior, None
     if receipt["completed_epoch"] <= old_proof["lake_completed_epoch"]:
         raise ValueError("publication would move backwards or ambiguously")
     if receipt["observed_through_epoch"] < old_proof["lake_observed_through_epoch"]:
         raise ValueError("publication would regress the source watermark")
-    return None
+    return None, objectstore.pointer_bytes(prior["generation"], old)
 
 
 def publish_locked(settings, dry_run=False):
@@ -301,9 +302,9 @@ def publish_locked(settings, dry_run=False):
                         f"checkpoint not exact after {CHECKPOINT_ATTEMPTS} attempts: {error}"
                     ) from error
                 time.sleep(CHECKPOINT_RETRY_DELAY_S)
-        prior = prior_generation(state, receipt, proof)
-        if prior is not None:
-            return {"state": "unchanged", "generation": prior["generation"]}
+        unchanged, predecessor = prior_generation(state, receipt, proof)
+        if unchanged is not None:
+            return {"state": "unchanged", "generation": unchanged["generation"]}
         generation = "lake-" + receipt["run_id"][:8]
         if dry_run:
             return {
@@ -343,7 +344,9 @@ def publish_locked(settings, dry_run=False):
                 atomic_json(built / "manifest.json", manifest)
                 verify_marts(built, bound)
                 os.rename(built, destination)
-        verified = objectstore.publish(destination, settings["base"], generation, deep=True)
+        verified = objectstore.publish(
+            destination, settings["base"], generation, deep=True, previous=predecessor
+        )
         if verified.get("verified") is not True:
             raise ValueError("object store did not verify publication")
         mirror = state / "mirror" / generation
@@ -355,7 +358,6 @@ def publish_locked(settings, dry_run=False):
                 prefix=".mirror-stage-", dir=mirror.parent
             ) as temporary_mirror:
                 downloaded = Path(temporary_mirror) / "mirror"
-                manifest = json.loads((destination / "manifest.json").read_text())
                 objectstore.download(downloaded, settings["base"], generation, manifest=manifest)
                 verify_marts(downloaded, bound)
                 os.rename(downloaded, mirror)
@@ -365,6 +367,8 @@ def publish_locked(settings, dry_run=False):
             "generation": generation,
             "published_epoch": time.time(),
         }
+        # The local lock does not exclude a remote writer during mirror verification.
+        objectstore.verify_latest(settings["base"], generation, manifest)
         atomic_json(state / "publish-state.json", pointer)
         return {
             "state": "published",

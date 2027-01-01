@@ -8,7 +8,7 @@ a half-published generation:
    `<base>/<run_id>/` prefix,
 2. each object's size and ETag is re-read from the store and compared with the manifest,
 3. `manifest.json` (the commit marker) is uploaded last,
-4. `<base>/latest.json` is replaced to point at it.
+4. `<base>/latest.json` is conditionally replaced and read back. Retries never rewrite it.
 
 An existing `<run_id>` is immutable: publishing different bytes under the same id is refused.
 
@@ -37,6 +37,7 @@ from publish_snapshot import PRODUCER_RECEIPT
 DEFAULT_BASE = "dokku-minio/token-lake/marts"
 MANIFEST = "manifest.json"
 POINTER = "latest.json"
+_LOCAL_PREDECESSOR = object()
 
 
 def _literal(value):
@@ -164,6 +165,30 @@ def publication_files(manifest):
     return files
 
 
+def _manifest_sha256(manifest):
+    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def pointer_bytes(run_id, manifest):
+    pointer = {"run_id": run_id, "manifest_sha256": _manifest_sha256(manifest)}
+    return (json.dumps(pointer, sort_keys=True, indent=2) + "\n").encode()
+
+
+def _verify_marker(location, run_id, manifest):
+    remote = json.loads(_fetch(f"{location}/{run_id}/{MANIFEST}"))
+    if json.dumps(remote, sort_keys=True) != json.dumps(manifest, sort_keys=True):
+        raise ValueError(f"generation {run_id} already exists with different content")
+
+
+def verify_latest(base, run_id, manifest):
+    """Check the reachable commit marker and the exact pointer written by this publisher."""
+    location, _ = split_base(base)
+    _verify_marker(location, run_id, manifest)
+    if _fetch(f"{location}/{POINTER}") != pointer_bytes(run_id, manifest):
+        raise ValueError(f"{POINTER} does not identify the verified generation {run_id}")
+
+
 def verify(manifest, base, run_id, *, deep=False):
     """Compare every published object with the manifest. Returns a receipt."""
     location, _ = split_base(base)
@@ -180,12 +205,11 @@ def verify(manifest, base, run_id, *, deep=False):
             else {"table": filename.removesuffix(".parquet")}
         )
         checked.append({**label, "bytes": entry["bytes"], "checksum": mode})
-    local = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
     return {
         "run_id": run_id,
         "base": base,
         "s3_uri": split_base(base)[1] + f"/{run_id}",
-        "manifest_sha256": hashlib.sha256(local.encode()).hexdigest(),
+        "manifest_sha256": _manifest_sha256(manifest),
         "objects": checked,
         "verified": True,
     }
@@ -201,13 +225,16 @@ def _fetch(uri):
     return store().get(bucket, key)
 
 
-def _remove(uri):
-    bucket, key = _parse(uri)
-    store().delete(bucket, key)
-
-
-def publish(marts_dir, base=DEFAULT_BASE, run_id=None, *, deep=False, dry_run=False):
-    """Upload `<marts_dir>` as an immutable generation. Returns a verification receipt."""
+def publish(
+    marts_dir,
+    base=DEFAULT_BASE,
+    run_id=None,
+    *,
+    deep=False,
+    dry_run=False,
+    previous=_LOCAL_PREDECESSOR,
+):
+    """Publish an immutable generation. Pass previous=None to require an empty pointer."""
     location, _ = split_base(base)
     marts_dir = Path(marts_dir)
     manifest_path = marts_dir / MANIFEST
@@ -218,14 +245,13 @@ def publish(marts_dir, base=DEFAULT_BASE, run_id=None, *, deep=False, dry_run=Fa
         raise ValueError("unsupported marts manifest version")
     run_id = run_id or str(manifest["created_epoch"]).replace(".", "-")
     destination = f"{location}/{run_id}"
+    pointer_path = marts_dir / POINTER
 
-    existing = stat(f"{destination}/{MANIFEST}")
-    if existing is not None:
-        remote = json.loads(_fetch(f"{destination}/{MANIFEST}"))
-        if json.dumps(remote, sort_keys=True) != json.dumps(manifest, sort_keys=True):
-            raise ValueError(f"generation {run_id} already exists with different content")
-        return dict(verify(manifest, base, run_id, deep=deep), reused=True)
-    if dry_run:
+    reused = stat(f"{destination}/{MANIFEST}") is not None
+    if reused:
+        # A committed prefix is not evidence that its pointer PUT succeeded.
+        verify_latest(base, run_id, manifest)
+    elif dry_run:
         return {
             "run_id": run_id,
             "base": base,
@@ -233,18 +259,22 @@ def publish(marts_dir, base=DEFAULT_BASE, run_id=None, *, deep=False, dry_run=Fa
             "objects": len(publication_files(manifest)),
             "verified": False,
         }
-
-    for filename in sorted(publication_files(manifest)):
-        _upload(marts_dir / filename, f"{destination}/{filename}")
+    else:
+        if previous is _LOCAL_PREDECESSOR:
+            # Standalone uploads have only this directory's previous publication.
+            previous = pointer_path.read_bytes() if pointer_path.is_file() else None
+        for filename in sorted(publication_files(manifest)):
+            _upload(marts_dir / filename, f"{destination}/{filename}")
     receipt = verify(manifest, base, run_id, deep=deep)
-    _upload(manifest_path, f"{destination}/{MANIFEST}")
-    pointer = {"run_id": run_id, "manifest_sha256": receipt["manifest_sha256"]}
-    pointer_path = marts_dir / POINTER
-    pointer_path.write_text(json.dumps(pointer, sort_keys=True, indent=2) + "\n")
-    if stat(f"{location}/{POINTER}") is not None:
-        _remove(f"{location}/{POINTER}")
-    _upload(pointer_path, f"{location}/{POINTER}")
-    return dict(receipt, reused=False)
+    if not reused:
+        _upload(manifest_path, f"{destination}/{MANIFEST}")
+        _verify_marker(location, run_id, manifest)
+        body = pointer_bytes(run_id, manifest)
+        pointer_path.write_bytes(body)
+        bucket, key = _parse(f"{location}/{POINTER}")
+        store().put_if_current(bucket, key, body, previous)
+    verify_latest(base, run_id, manifest)
+    return dict(receipt, reused=reused)
 
 
 def download(destination, base=DEFAULT_BASE, run_id=None, manifest=None):

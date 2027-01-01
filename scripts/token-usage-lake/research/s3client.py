@@ -92,12 +92,10 @@ class Store:
             host, 443, timeout=self.timeout, context=ssl.create_default_context(cafile=_ca_bundle())
         )
 
-    def _authorization(self, method, path, amz_date):
+    def _authorization(self, method, path, amz_date, headers):
         date = amz_date[:8]
-        signed = "host;x-amz-content-sha256;x-amz-date"
-        canonical_headers = (
-            f"host:{self.endpoint}\nx-amz-content-sha256:{UNSIGNED}\nx-amz-date:{amz_date}\n"
-        )
+        signed = ";".join(sorted(headers))
+        canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted(headers))
         canonical_request = "\n".join([method, path, "", canonical_headers, signed, UNSIGNED])
         scope = f"{date}/{self.region}/{SERVICE}/aws4_request"
         string_to_sign = "\n".join(
@@ -118,15 +116,19 @@ class Store:
             f"SignedHeaders={signed}, Signature={signature}"
         )
 
-    def request(self, method, bucket, key, body=None):
+    def request(self, method, bucket, key, body=None, *, if_match=None, if_none_match=None):
         path = _canonical_uri(bucket, key)
         amz_date = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         headers = {
-            "Host": self.endpoint,
+            "host": self.endpoint,
             "x-amz-content-sha256": UNSIGNED,
             "x-amz-date": amz_date,
-            "Authorization": self._authorization(method, path, amz_date),
         }
+        if if_match is not None:
+            headers["if-match"] = if_match
+        if if_none_match is not None:
+            headers["if-none-match"] = if_none_match
+        headers["Authorization"] = self._authorization(method, path, amz_date, headers)
         if body is not None:
             headers["Content-Length"] = str(len(body))
         connection = self._connection()
@@ -138,9 +140,24 @@ class Store:
         finally:
             connection.close()
 
-    def put(self, bucket, key, body):
+    def put_if_current(self, bucket, key, body, previous):
+        """Create or replace one small pointer. Never retry a failed condition as a plain PUT."""
+        status, headers, current = self.request("GET", bucket, key)
+        if status == 404 and previous is None:
+            return self.put(bucket, key, body, if_none_match="*")
+        if status != 200:
+            raise StoreError(status, "GET", bucket, key)
+        if current != previous:
+            raise ValueError(f"{key} differs from the expected predecessor")
+        # Only a write precondition, not a version or proof of any mart's contents.
+        tag = '"' + hashlib.md5(current, usedforsecurity=False).hexdigest() + '"'
+        if {k.lower(): v for k, v in headers.items()}.get("etag") != tag:
+            raise ValueError(f"no matching single-part ETag for {key}")
+        return self.put(bucket, key, body, if_match=tag)
+
+    def put(self, bucket, key, body, **conditions):
         """Upload bytes. Returns the store's ETag for the new object."""
-        status, headers, _ = self.request("PUT", bucket, key, body=bytes(body))
+        status, headers, _ = self.request("PUT", bucket, key, body=bytes(body), **conditions)
         if status not in (200, 201):
             raise StoreError(status, "PUT", bucket, key)
         return _etag(headers)
