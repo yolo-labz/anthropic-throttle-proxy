@@ -1541,6 +1541,7 @@ def _overview_plan(
 ) -> observatory_plan.WorkloadPlan:
     # This is a live, unfiltered read. Never send a usage pin, lane or date to the resolver.
     try:
+        resolver = plan_source(resolver)
         supplied = resolver({"frozen": False}) if resolver is not None else ObservatoryInputs()
         return observatory_plan.overview_plan(
             supplied.quota_history,
@@ -1945,6 +1946,24 @@ class ObservatoryInputs:
     forecast_policy: forecast.ForecastPolicy | None = None
     estimate: BillingEstimate | None = None
     settlement: BillingSettlement | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PlanAwareResolver:
+    """Keep the full callable contract; only built-in layers opt into a narrower read."""
+
+    full: Callable[..., ObservatoryInputs]
+    plan: Callable[[Mapping[str, Any]], ObservatoryInputs] | None
+
+    def __call__(self, *args: Any, **kwargs: Any) -> ObservatoryInputs:
+        return self.full(*args, **kwargs)
+
+
+def plan_source(
+    resolver: Callable[[Mapping[str, Any]], ObservatoryInputs] | None,
+) -> Callable[[Mapping[str, Any]], ObservatoryInputs] | None:
+    # Even a proxy presenting the same __class__ may use the histogram to choose quota.
+    return resolver.plan if type(resolver) is PlanAwareResolver else resolver
 
 
 # Only a trusted in-process owner may bind this. It is not a reader, auth grant,

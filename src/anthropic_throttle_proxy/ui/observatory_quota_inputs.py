@@ -40,6 +40,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -450,10 +451,12 @@ def make_quota_resolver(
     base: Callable[..., Any] | None, provider: QuotaHistoryProvider
 ) -> Callable[..., Any]:
     """Wrap ``base``; add only the three quota fields, and only if ``base`` left them unset."""
-    from .routes import ObservatoryInputs
+    from .routes import ObservatoryInputs, PlanAwareResolver, plan_source
 
-    def resolve(selection: Mapping[str, Any] | None = None) -> Any:
-        inputs = base(selection) if base is not None else ObservatoryInputs()
+    def resolve(
+        source: Callable[..., Any] | None, selection: Mapping[str, Any] | None = None
+    ) -> ObservatoryInputs:
+        inputs = source(selection) if source is not None else ObservatoryInputs()
         try:
             history, freshness, policy = provider.read()
         except Exception:  # the page must never fail because of this provider
@@ -468,7 +471,7 @@ def make_quota_resolver(
             forecast_policy=policy if inputs.forecast_policy is None else inputs.forecast_policy,
         )
 
-    return resolve
+    return PlanAwareResolver(partial(resolve, base), partial(resolve, plan_source(base)))
 
 
 def attach_quota_history(

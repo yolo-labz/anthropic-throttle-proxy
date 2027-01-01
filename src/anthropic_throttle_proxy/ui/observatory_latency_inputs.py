@@ -158,7 +158,7 @@ def make_latency_resolver(
     base: Callable[[Mapping[str, Any]], ObservatoryInputs] | None = None,
 ) -> Callable[[Mapping[str, Any]], ObservatoryInputs]:
     """Delegate to ``base`` and add only the histogram fields; never raises."""
-    from .routes import ObservatoryInputs
+    from .routes import ObservatoryInputs, PlanAwareResolver, plan_source
 
     def resolve(selection: Mapping[str, Any]) -> ObservatoryInputs:
         supplied = base(selection) if base is not None else ObservatoryInputs()
@@ -174,7 +174,7 @@ def make_latency_resolver(
         windows, track = built
         return replace(supplied, histogram_windows=windows, histogram_track=track)
 
-    return resolve
+    return PlanAwareResolver(resolve, plan_source(base))
 
 
 def attach_latency_windows(
