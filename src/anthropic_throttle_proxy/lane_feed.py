@@ -828,11 +828,15 @@ def _evaluate_lane(
     # A sample taken before a reset that has already elapsed describes the previous window.
     for lim in lane["limits"]:
         reset, obs_lim = lim.get("reset") or {}, _num(lim.get("observed_at"))
-        if now_ok and reset.get("kind") == "exact" and obs_lim is not None:
+        obs_clock = obs_lim if obs_lim is not None else obs
+        if now_ok and reset.get("kind") == "exact":
             at = _num(reset.get("at"))
-            if at is not None and obs_lim < at <= now:
-                reset["passed"] = True
-                stale.append("window reset passed after the observation; new sample needed")
+            if at is not None and at <= now:
+                if obs_clock is None or obs_clock < at:
+                    reset["passed"] = True
+                    stale.append("window reset passed after the observation; new sample needed")
+                else:
+                    reset["passed"] = False
 
     lane_stale = bool(stale) or not now_ok
     projected_past = False

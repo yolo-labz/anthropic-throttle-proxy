@@ -554,6 +554,36 @@ def test_reset_kinds_and_passed_reset_since_observation_is_unknown():
     assert lq["limits"][0]["reset"] == {"kind": "none"}
 
 
+@pytest.mark.parametrize(
+    ("obs_offset", "limit_clock"),
+    [(-5, "limit"), (-60, "limit"), (None, None)],
+)
+def test_reset_already_in_past_at_observation_is_unknown_never_open(obs_offset, limit_clock):
+    now = lane_feed._ts("2026-12-27T03:16:54Z")
+    lane_obs = now - 10 if obs_offset is None else now + obs_offset
+    row = _base_lane(
+        sampledAt=_iso(lane_obs),
+        meters=[{"limitId": "5h", "usedPercent": 40, "resetsAt": now - 30, "windowMins": 300}],
+    )
+    feed = lane_feed.build_lane_feed(_report_with(row), now=now)
+    lane = _lane_by_id(feed, "kimi:plan")
+    if limit_clock is None:
+        lane["observed_at"] = None
+        lane["limits"][0]["observed_at"] = None
+        feed = lane_feed.evaluate_feed(feed, now=now)
+    lane = _lane_by_id(feed, "kimi:plan")
+    lim = lane["limits"][0]
+    if obs_offset == -5:
+        assert lane["status"] == "Open"
+        assert "kimi:plan" in lane_feed.open_lane_ids(feed)
+        assert lim["reset"].get("passed") is not True
+    else:
+        assert lane["status"] == "Unknown"
+        assert "kimi:plan" not in lane_feed.open_lane_ids(feed)
+        assert lim["reset"]["passed"] is True
+        assert lim["forecast_end"]["at"] is None
+
+
 def test_expires_at_ttl_missing_interval_and_missing_report_fail_closed():
     now = lane_feed._ts("2026-12-27T03:16:54Z")
     expired = _base_lane(expires_at="2026-12-27T03:16:54Z")
