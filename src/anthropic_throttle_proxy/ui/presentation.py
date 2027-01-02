@@ -1,7 +1,7 @@
 """Display-only projection; never an admission or credential policy."""
 
 import re
-from copy import deepcopy
+from copy import copy
 from datetime import UTC, datetime
 from math import isfinite
 
@@ -125,34 +125,48 @@ def apply_display(view: dict, config: dict) -> dict:
     primary-off board is ``_hide_primary``; per-row decoration is
     ``_decorate_row``.
     """
-    result = deepcopy(view)
     defaults = config.get("defaults") or {}
     hidden = _hidden_families(defaults)
-    if "anthropic" in hidden:
-        result["account_pool"] = None
-    result["subscriptions"] = _visible_subscriptions(
-        result.get("subscriptions", []), hidden, set(defaults.get("hidden_subscriptions", []))
+    visible = _visible_subscriptions(
+        view.get("subscriptions", []), hidden, set(defaults.get("hidden_subscriptions", []))
     )
     # Stable within each group: configured order remains authoritative.
-    result["subscriptions"].sort(key=lambda row: bool(row.get("catalogue_only")))
-    lanes = result.get("lanes") or {}
+    visible.sort(key=lambda row: bool(row.get("catalogue_only")))
+    # Shallow-copy only the containers display decorates; _decorate_row writes
+    # meter["icon"] / meter["reset_at"] and row["detail"] / row["status"]. Deep-copying
+    # the whole view (incl. per-bearer limiter snapshots and history signals) cost
+    # ~11k copy nodes per warm render for fields display never touches.
+    subscriptions = []
+    for row in visible:
+        copied = copy(row)
+        meters = row.get("meters")
+        if isinstance(meters, list):
+            copied["meters"] = [copy(m) if isinstance(m, dict) else m for m in meters]
+        subscriptions.append(copied)
+
+    result = dict(view)
+    if "anthropic" in hidden:
+        result["account_pool"] = None
+    result["subscriptions"] = subscriptions
+    for row in subscriptions:
+        _decorate_row(row)
+
+    lanes = dict(result.get("lanes") or {})
     lanes["registry"] = [
-        row for row in lanes.get("registry", []) if _provider_visible(row, defaults)
+        copy(row) for row in lanes.get("registry", []) if _provider_visible(row, defaults)
     ]
     result["lanes"] = lanes
     result["providers"] = [
-        row for row in result.get("providers", []) if _provider_visible(row, defaults)
+        copy(row) for row in view.get("providers", []) if _provider_visible(row, defaults)
     ]
     result["workload_choices"] = [
         name
-        for name in result.get("workload_choices", [])
+        for name in view.get("workload_choices", [])
         if _provider_visible({"name": name}, defaults)
     ]
     result["show_local"] = defaults.get("show_primary", True) and not defaults.get("workload")
     if not result["show_local"]:
         _hide_primary(result)
-    for row in result["subscriptions"]:
-        _decorate_row(row)
     return result
 
 
