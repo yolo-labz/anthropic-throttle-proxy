@@ -17,7 +17,6 @@ import math
 from dataclasses import dataclass, field
 
 MODES = ("off", "observe")  # enforce is a later PR; an unknown value fails closed to off
-REGIMES = ("A",)  # even spread over the hours left; B and C are later PRs
 WEEK_POINTS = 100.0
 DEFAULT_BURST = 1.0  # points: one point is about 1 h of regime A
 DEFAULT_FLOOR_PER_H = 0.05  # never-zero trickle, points/h

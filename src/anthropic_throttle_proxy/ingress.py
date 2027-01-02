@@ -179,12 +179,6 @@ QUEUE_TIMEOUT_HEADER: Final[str] = "x-anthropic-throttle-queue-timeout"
 # 429 must neither spill nor mark the lane saturated. The proxy strips the header
 # from raw upstream responses, so only a proxy tier can assert it.
 ENTITLEMENT_REFUSAL_HEADER: Final[str] = "x-anthropic-throttle-oauth-entitlement"
-# How long the ingress avoids a lane that just returned a saturation 503. Covers
-# ~one health-poll cycle; a draining lane re-opens on the next poll, a still-
-# saturated lane re-marks on the next 503.
-LANE_SATURATION_COOLDOWN_S: Final[float] = float(
-    os.environ.get("INGRESS_LANE_SATURATION_COOLDOWN_S", "15")
-)
 # When a generate request hits a saturation-503 from the Anthropic lane and
 # there's NO overflow lane (overflow disabled or generate-only chain), the
 # ingress RETRIES the same lane this many times with a delay between each.
@@ -704,13 +698,6 @@ def _classify_lane_capacity(health_json: dict, now: float | None = None) -> bool
         if routing.bearer_usable(bearer, now):
             return True
     return False
-
-
-def _lane_mode_from_state(state: LaneState | None) -> tuple[str, str]:
-    """Mode + reason cached on a polled ``LaneState`` (see ``_poll_one_lane``)."""
-    if state is None:
-        return CREDENTIAL_MODE_UNKNOWN, "lane-not-polled"
-    return state.credential_mode, state.credential_mode_reason
 
 
 def _set_lane_state(lane_id: str, *, open_: bool, detail: str) -> None:

@@ -21,7 +21,6 @@ from .observatory_live_metrics import collect_process_inputs
 from .observatory_live_projection import PROCESS_SOURCE, SubscriptionComparisons, assemble_live
 
 LIVE_PATH = "/ui/observatory/live"
-LIVE_VERSION = "observatory-live-v1"
 _PROCESS = "gateway-process"
 MAX_REPORT_BYTES = 256 * 1024
 LIVE_INPUTS: web.AppKey[Callable[[], Awaitable[dict[str, Any]]]] = web.AppKey(
