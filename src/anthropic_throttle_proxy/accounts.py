@@ -536,6 +536,39 @@ def bearer_labels() -> dict[str, str]:
     return {a["bearer_id"]: a["label"] for a in configured if counts[a["bearer_id"]] == 1}
 
 
+def cached_bearer_labels() -> dict[str, str]:
+    """Like ``bearer_labels`` but reads ONLY in-memory state (no stat/open).
+
+    Uses the credentials already digested in ``_cache`` (keyed by path), so
+    sub-50 ms handlers such as ``health`` can label bound bearers without file I/O.
+    """
+    configured: list[dict[str, Any]] = []
+    for label, path in parse_spec(config.ACCOUNT_CRED_PATHS):
+        cached = _cache.get(path)
+        configured.append({"label": label, "bearer_id": cached[2] if cached is not None else None})
+    counts = _bearer_id_counts(configured)
+    return {a["bearer_id"]: a["label"] for a in configured if counts[a["bearer_id"]] == 1}
+
+
+def cached_bearer_labels_complete() -> dict[str, str] | None:
+    """``cached_bearer_labels`` only when EVERY configured credential has a cached id.
+
+    ``health`` uses this so an incomplete label cache never masquerades as "this
+    bearer is unbound" under ``METER_BINDING_REQUIRED`` (which fails closed on
+    unbound bearers). Returns ``None`` on any cold entry; never touches disk.
+    """
+    spec = parse_spec(config.ACCOUNT_CRED_PATHS)
+    configured: list[dict[str, Any]] = []
+    for label, path in spec:
+        cached = _cache.get(path)
+        bid = cached[2] if cached is not None else None
+        if not isinstance(bid, str) or not bid.strip():
+            return None
+        configured.append({"label": label, "bearer_id": bid})
+    counts = _bearer_id_counts(configured)
+    return {a["bearer_id"]: a["label"] for a in configured if counts[a["bearer_id"]] == 1}
+
+
 # --- /api/oauth/usage endpoint truth (PR #55) -------------------------------
 # The bearer merge above shows what THIS PROXY last saw — blind to idle
 # accounts (frozen last-seen snapshots) and to token rotation, the exact

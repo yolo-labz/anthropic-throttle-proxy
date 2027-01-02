@@ -8856,6 +8856,105 @@ def _drop_readless_unknown_bearers(bearers: dict[str, dict]) -> dict[str, dict]:
     return {bid: v for bid, v in bearers.items() if bid in known or bid not in readless}
 
 
+def _bearer_admissible(
+    bid: str,
+    view: Mapping[str, object],
+    now: float,
+    *,
+    label_map: dict[str, str] | None = None,
+    lanes_rows: list[dict] | None = None,
+) -> bool:
+    """Single per-bearer admission predicate shared by ``admission`` and ``health``.
+
+    Window/Retry-After usability alone misses meter-binding refusals and restored
+    credential quarantine. Pass ``label_map`` + ``lanes_rows`` from in-memory caches
+    (as ``health`` does) to skip ``os.stat`` / lane-report disk reads entirely.
+    """
+    if not (_bearer_usable(dict(view), now) and not _bearer_credential_dead(bid)):
+        return False
+    if lanes_rows is None:
+        return _meter_binding_allows(bid, now)
+    if not config.METER_BINDINGS_VALID:
+        return False
+    bindings = config.METER_BINDINGS
+    if not bindings:
+        return not config.METER_BINDING_REQUIRED
+    label = (label_map or {}).get(bid)
+    lane_id = bindings.get(label) if label is not None else None
+    if lane_id is None:
+        return not config.METER_BINDING_REQUIRED
+    if not lane_id:
+        return False
+    used = _lanes.meter_used_percent_in(lanes_rows, lane_id)
+    return used is not None and 0.0 <= used < 100.0
+
+
+def _health_bearer_admissible(bid: str, view: Mapping[str, object], now: float) -> bool | None:
+    """Pure zero-I/O admissibility for ``health``; None = omit meter verdict.
+
+    Window/credential refusals and config-policy refusals are always exact and
+    pure. A meter verdict is stamped ONLY when the label cache is complete and
+    ``lanes._cache`` sits inside ``view(now)``'s TTL window — the exact snapshot
+    ``admission()`` reads. On a cold/expired cache we omit ``admissible`` instead
+    of guessing False against a bearer ``admission`` can serve.
+    """
+    from . import accounts
+
+    if not (_bearer_usable(dict(view), now) and not _bearer_credential_dead(bid)):
+        return False
+    if not config.METER_BINDINGS and not config.METER_BINDING_REQUIRED:
+        return True
+    if not config.METER_BINDINGS_VALID:
+        return False
+    label_map = accounts.cached_bearer_labels_complete()
+    cached_lanes = _lanes.cached_view_fresh(now)
+    if label_map is None or cached_lanes is None:
+        return None
+    return _bearer_admissible(
+        bid,
+        view,
+        now,
+        label_map=label_map,
+        lanes_rows=cached_lanes.get("lanes") or [],
+    )
+
+
+def _warm_meter_caches_once(now: float | None = None) -> None:
+    """Refresh lane and account-label caches off the request path (blocking I/O)."""
+    from . import accounts
+
+    if not config.METER_BINDINGS and not config.METER_BINDING_REQUIRED:
+        return
+    now = time.time() if now is None else now
+    accounts.account_snapshot()
+    _lanes.view(now)
+
+
+async def _meter_cache_warm_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(_warm_meter_caches_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log(f"meter-cache warm loop error (non-fatal): {exc!r}")
+        # Keep the 5 s TTL window continuously warm while meter bindings exist.
+        await asyncio.sleep(min(1.0, max(0.1, _lanes.TTL_S / 4)))
+
+
+async def _meter_cache_warm_context(_app: web.Application):
+    try:
+        await asyncio.to_thread(_warm_meter_caches_once)
+    except Exception as exc:
+        log(f"initial meter-cache warm error (non-fatal): {exc!r}")
+    task = asyncio.create_task(_meter_cache_warm_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def _admission_bearers() -> dict[str, dict]:
     """Live per-bearer views for admission, excluding the non-answerable slots."""
     bearers: dict[str, dict] = {}
@@ -9031,12 +9130,7 @@ async def admission(_request: web.Request) -> web.Response:
     # Window/Retry-After capacity is insufficient when the credential itself
     # is quarantined. Use the same live+restored accessor as account routing;
     # otherwise a restart resurrects an org-dead bearer in admission only.
-    usable = {
-        bid: _bearer_usable(view, now)
-        and not _bearer_credential_dead(bid)
-        and _meter_binding_allows(bid, now)
-        for bid, view in bearers.items()
-    }
+    usable = {bid: _bearer_admissible(bid, view, now) for bid, view in bearers.items()}
     serving = [bid for bid, ok in usable.items() if ok]
     lane_open, lane_detail = _lane_usable(
         {
@@ -9113,6 +9207,7 @@ async def health(_request: web.Request) -> web.Response:
     # `curl /__throttle/health | jq '.bearers[].limiter.queued_per_client'`
     # surfaces starvation empirically without spelunking the process.
     bearers_view = {}
+    health_now = time.time()
     for bid, bstate in bearer_state.items():
         view = dict(bstate)
         lim = bearer_limiters.get(bid)
@@ -9132,6 +9227,10 @@ async def health(_request: web.Request) -> web.Response:
     for bid, cred in _restored_credentials.items():
         view = bearers_view.setdefault(bid, {})
         view.setdefault("credential", dict(cred))
+    for bid, view in bearers_view.items():
+        admissible = _health_bearer_admissible(bid, view, health_now)
+        if admissible is not None:
+            view["admissible"] = admissible
     upstream_egress_ok = bool(state["upstream_egress_ok"])
     upstream_egress_error = str(state["upstream_egress_error"])
     account_identity = None
@@ -9635,6 +9734,7 @@ def main() -> None:
     app.cleanup_ctx.append(_upstream_egress_context)
     app.cleanup_ctx.append(_upstream_auth_context)
     app.cleanup_ctx.append(_credential_recheck_context)
+    app.cleanup_ctx.append(_meter_cache_warm_context)
     # Measurement only: persist each bearer's cached 5h/7d meter once a minute
     # and label same-reset falls as recalibrations (meter_recorder.py).
     from .meter_recorder import meter_recorder_context

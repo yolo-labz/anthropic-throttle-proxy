@@ -920,9 +920,34 @@ def plan_meter_used_percent(lane_id: str, now: float) -> float | None:
     stale report, a lane the probe could not read, or meters without a readable
     percentage.
     """
+    return meter_used_percent_in(view(now).get("lanes"), lane_id)
+
+
+def cached_view() -> dict[str, Any] | None:
+    """Last in-memory lane view already computed, or None. Never reads disk.
+
+    Unlike ``view(now)`` this ignores TTL expiry and never triggers ``_read``;
+    callers that cannot block on file I/O (e.g. ``health``) use this view.
+    """
+    return _cache[1] if _cache is not None else None
+
+
+def cached_view_fresh(now: float) -> dict[str, Any] | None:
+    """Cached ``view`` only when it is inside ``view(now)``'s TTL window, else None.
+
+    Pure in-memory read. When non-None, ``view(now)`` returns this exact snapshot
+    without touching disk, so meter lookups over it match ``plan_meter_used_percent``.
+    """
+    if _cache is None or not (0.0 <= now - _cache[0] < TTL_S):
+        return None
+    return _cache[1]
+
+
+def meter_used_percent_in(rows: Any, lane_id: str) -> float | None:
+    """Pure meter lookup over ``view`` rows (no I/O)."""
     if not lane_id:
         return None
-    for lane in view(now).get("lanes") or []:
+    for lane in rows or []:
         if not isinstance(lane, dict) or str(lane.get("id") or "") != lane_id:
             continue
         if str(lane.get("status") or "unknown") != "ok":

@@ -380,6 +380,8 @@ def bearer_usable(bearer: dict, now: float | None = None) -> bool:
     a lock — see ``unified_live_view``.
     """
     now = time.time() if now is None else now
+    if bearer.get("admissible") is False:
+        return False
     if (bearer.get("credential") or {}).get("ok") is False:
         return False
     limiter = bearer.get("limiter") or {}
@@ -426,7 +428,9 @@ def lane_usable(
     if health_json.get("upstream_auth_ok") is False:
         return False, "upstream-auth-rejected"
     bearers = {
-        bid: bearer for bid, bearer in (health_json.get("bearers") or {}).items() if bid != "_anon"
+        bid: bearer
+        for bid, bearer in (health_json.get("bearers") or {}).items()
+        if bid not in ("_anon", "api-key")
     }
     if not bearers:
         return (True, "no-bearers-proxy-owns-key") if proxy_owns_key else (False, "no-bearers")
