@@ -28,6 +28,9 @@ _TRACE_POINTS = 60
 # Trailing average window for the headline number: 6 × 10 s buckets = 1 min,
 # so "requests/min" is literally the last minute, not an extrapolated tick.
 _TRAILING = 6
+# Same freshness bound as the tokens/s gauge: three missed 10 s closes means
+# the sampler is no longer closing buckets (or the clock moved backwards).
+_STALE_AFTER_S = 3 * _history.RESOLUTION_S
 
 
 class Spark(NamedTuple):
@@ -48,6 +51,7 @@ class Signal(NamedTuple):
     detail: str
     level: str  # "" | "warn" | "crit" — drives the accent, never the only cue
     spark: Spark
+    stale: bool = False  # True when the newest bucket is too old or in the future
 
 
 def sparkline(values: list[float], width: float = SPARK_W, height: float = SPARK_H) -> Spark:
@@ -293,9 +297,23 @@ def tps_gauge(token_buckets: list | None = None, *, now: float | None = None) ->
     )
 
 
-def collect() -> list[Signal]:
-    """Build the four header signals from the current history ring."""
+def collect(now: float | None = None) -> list[Signal]:
+    """Build the four header signals from the current history ring.
+
+    Without ``now`` this is a pure ring projection (tests, previews). A caller
+    rendering "now" passes its clock; a ring whose newest close is stale or
+    ahead of the clock reports unknown (``—``) rather than old values as current.
+    """
     points = _history.series()
+    age = None if now is None or not points else now - points[-1].t
+    stale = age is not None and (age > _STALE_AFTER_S or age < -_STALE_AFTER_S)
+    if not stale:
+        stale_detail = ""
+    elif age is not None and age < 0:
+        stale_detail = "stale · last sample is in the future"
+    else:
+        stale_detail = f"stale · last sample {age or 0.0:.0f}s ago"
+
     served, errors = _rate_series(points)
     latency = [p.p95 or 0.0 for p in points]
     saturation = _saturation_series(points)
@@ -306,38 +324,43 @@ def collect() -> list[Signal]:
     p95_seen = [p.p95 for p in points[-_TRAILING:] if p.p95 is not None]
     p95_now = max(p95_seen) if p95_seen else None
     span = _span_label(points)
+    last_p50 = next((p.p50 for p in reversed(points) if p.p50 is not None), None)
 
     return [
         Signal(
             key="rate",
             label="requests / min",
-            value=_fmt_rate(rate_now),
-            detail=f"peak {_fmt_rate(max(served) if served else 0)} · {span}",
+            value="—" if stale else _fmt_rate(rate_now),
+            detail=stale_detail or f"peak {_fmt_rate(max(served) if served else 0)} · {span}",
             level="",
             spark=sparkline(_fold(served)),
+            stale=stale,
         ),
         Signal(
             key="errors",
             label="pushback / min",
-            value=_fmt_rate(err_now),
-            detail=f"peak {_fmt_rate(max(errors) if errors else 0)} · 429/503/529",
-            level=_level(err_now, 1.0, 6.0),
+            value="—" if stale else _fmt_rate(err_now),
+            detail=stale_detail or f"peak {_fmt_rate(max(errors) if errors else 0)} · 429/503/529",
+            level="" if stale else _level(err_now, 1.0, 6.0),
             spark=sparkline(_fold(errors, peaks=True)),
+            stale=stale,
         ),
         Signal(
             key="latency",
             label="upstream p95",
-            value=_fmt_ms(p95_now),
-            detail=f"p50 {_fmt_ms(next((p.p50 for p in reversed(points) if p.p50), None))}",
+            value="—" if stale else _fmt_ms(p95_now),
+            detail=stale_detail or f"p50 {_fmt_ms(last_p50)}",
             level="",
             spark=sparkline(_fold(latency, peaks=True)),
+            stale=stale,
         ),
         Signal(
             key="saturation",
             label="saturation",
-            value=f"{sat_now:.0f}%",
-            detail="(in-flight + queued) ÷ live cap",
-            level=_level(sat_now, 80.0, 100.0),
+            value="—" if stale else f"{sat_now:.0f}%",
+            detail=stale_detail or "(in-flight + queued) ÷ live cap",
+            level="" if stale else _level(sat_now, 80.0, 100.0),
             spark=sparkline(_fold(saturation)),
+            stale=stale,
         ),
     ]

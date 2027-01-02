@@ -1478,7 +1478,7 @@ async def _collect_view(
         "as_of": datetime.fromtimestamp(now).strftime("%H:%M:%S"),
         "config_count": len(knobs),
         "override_count": sum(k.get("override") is True for k in knobs),
-        "signals": _signals.collect(),
+        "signals": _signals.collect(now=now),
         "tps": _signals.tps_gauge(now=now),
         "source_choice": source,
         "workload_choices": [row["name"] for row in fleet_view],

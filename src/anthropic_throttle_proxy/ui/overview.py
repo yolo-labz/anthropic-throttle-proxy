@@ -446,6 +446,7 @@ def _traffic(view: Mapping[str, Any]) -> list[dict[str, Any]]:
             "spark": s.spark,
         }
         for s in view.get("signals") or []
+        if not getattr(s, "stale", False)
     ]
 
 

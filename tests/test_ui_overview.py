@@ -18,7 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from anthropic_throttle_proxy import lanes, usage_summary
-from anthropic_throttle_proxy.ui import overview, routes
+from anthropic_throttle_proxy.ui import overview, routes, signals
 from anthropic_throttle_proxy.ui.runway import _BRT
 from anthropic_throttle_proxy.usage_allocator import WeekSamples
 
@@ -53,6 +53,12 @@ def _board(rows, samples=None, **view):
 
 def _bars(item):
     return [(b["kind"], round(b["x"]), round(b["w"])) for b in item["bars"]]
+
+
+def test_front_page_never_shows_stale_traffic_under_now():
+    sig = signals.Signal("rate", "requests / min", "—", "stale", "", signals.sparkline([]), True)
+    board = _board([_row("GLM", _meter(20, 84))], signals=[sig])
+    assert board["traffic"] == []
 
 
 def test_a_burning_lane_shows_when_it_runs_out_and_when_it_returns():

@@ -204,6 +204,46 @@ def test_collect_reports_rate_errors_and_saturation():
     assert by_key["latency"].value == "500ms"
 
 
+def test_stalled_sampler_does_not_render_stale_signals_as_current():
+    for i in range(6):
+        for _ in range(10):
+            history.observe(200, 0.5)
+        history.observe(429, 0.5)
+        history.record(queued=4, inflight=4, cap=8, now=1000.0 + i * 10)
+
+    # Sampler stopped after 1050.0; 90 s later the ring is unchanged.
+    fresh = signals.collect(now=1055.0)
+    assert all(not s.stale for s in fresh)
+    assert next(s for s in fresh if s.key == "rate").value == "66"
+
+    for now in (1050.0 + 31.0, 500.0):  # stale sample, then clock rollback
+        stale = {s.key: s for s in signals.collect(now=now)}
+        assert all(s.stale for s in stale.values())
+        for s in stale.values():
+            assert s.value == "—"
+            assert s.level == ""
+            assert "stale" in s.detail and "last sample" in s.detail
+        assert stale["errors"].value == "—"
+        assert stale["latency"].value == "—"
+        assert stale["saturation"].value == "—"
+
+    # Recovery re-arms the live values as soon as a new bucket closes.
+    history.record(queued=0, inflight=0, cap=8, now=1100.0)
+    recovered = signals.collect(now=1105.0)
+    assert all(not s.stale for s in recovered)
+
+
+def test_latency_detail_keeps_a_measured_zero_p50():
+    history.observe(200, 0.0)
+    history.observe(200, 1.0)
+    history.record(queued=0, inflight=0, cap=1, now=1000.0)
+    history.observe(200, 0.0)
+    history.observe(200, 2.0)
+    history.record(queued=0, inflight=0, cap=1, now=1010.0)
+    latency = next(s for s in signals.collect(now=1015.0) if s.key == "latency")
+    assert latency.detail == "p50 0ms"  # a real 0 ms p50, not the older 500 ms one
+
+
 def test_status_carries_how_long_the_verdict_has_held():
     history.level_since("healthy", now=500.0)
     status = routes._compute_status(
