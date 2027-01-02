@@ -9165,10 +9165,24 @@ async def admission(_request: web.Request) -> web.Response:
     share_targets, weekly_aggregate = _weekly_share_health(bearers, usable, now)
     weekly_accounts = _weekly_accounts(now)
 
+    # Additive typed contract so consumers (HIL advise, ingress, watchers) can
+    # enforce mode, freshness and expiry instead of trusting `allow` alone.
+    admission_mode = getattr(config, "ADMISSION_MODE", "enforce")
+    max_age_s = float(getattr(config, "ADMISSION_MAX_AGE_S", 15.0))
+    authoritative_mode = admission_mode in {"enforce", "fair", "reactive"}
+    grants_capacity = bool(authoritative_mode and allow and state_name == "open")
+
     return web.json_response(
         {
             "allow": allow,
             "state": state_name,
+            "status": state_name,
+            "mode": admission_mode,
+            "admission_mode": admission_mode,
+            "observed_at": now,
+            "max_age_s": max_age_s,
+            "expires_at": now + max_age_s,
+            "grants_capacity": grants_capacity,
             "reason": reason,
             "serving": len(serving),
             "total": len(bearers),

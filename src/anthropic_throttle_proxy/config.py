@@ -539,6 +539,23 @@ _FIVE_HOUR_RAW = os.environ.get("THROTTLE_5H_SOURCE", "off").strip().lower()
 FIVE_HOUR_SOURCE = _FIVE_HOUR_RAW if _FIVE_HOUR_RAW in ("off", "observe", "enforce") else "off"
 # Per-request quota ledger (usage_ledger.py): off|observe. Measurement only; read per call.
 USAGE_LEDGER_MODE = os.environ.get("THROTTLE_USAGE_LEDGER", "off")
+# Typed admission envelope on GET /__throttle/admission (additive, read-only).
+# Default "enforce" keeps the endpoint's existing authoritative meaning for
+# routing/ingress consumers. Operators running an advisory-only publication can
+# set off|observe|shadow; those modes report the verdict but never grant capacity.
+_ADMISSION_MODE_RAW = os.environ.get("THROTTLE_ADMISSION_MODE", "enforce").strip().lower()
+ADMISSION_MODE = (
+    _ADMISSION_MODE_RAW
+    if _ADMISSION_MODE_RAW in {"off", "observe", "shadow", "fair", "reactive", "enforce"}
+    else "enforce"
+)
+try:
+    _ADMISSION_MAX_AGE = float(os.environ.get("THROTTLE_ADMISSION_MAX_AGE_S", "15"))
+except ValueError:
+    _ADMISSION_MAX_AGE = 15.0
+ADMISSION_MAX_AGE_S = (
+    _ADMISSION_MAX_AGE if math.isfinite(_ADMISSION_MAX_AGE) and _ADMISSION_MAX_AGE > 0 else 15.0
+)
 # Attempt-correlation capture on ledger rows (usage_ledger.py): off|observe, default off.
 # Needs the ledger itself on. Content-free: validated ids and counts only.
 ATTEMPT_ID_CAPTURE_MODE = os.environ.get("THROTTLE_ATTEMPT_ID_CAPTURE", "off")
