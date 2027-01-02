@@ -130,6 +130,8 @@ def read_snapshot(*, now: datetime) -> OutcomeReading:
         published = _stamp(document["published_at"])
         observed = document.get("observed_through")
         through = _stamp(observed) if observed is not None else None
+        if now.tzinfo is None:
+            return OutcomeReading("invalid publication clock or freshness policy")
         age = (now - published).total_seconds()
         limit = document["freshness"]["max_age_minutes"]
         count = accepted_outcome_count(document, now=now)
