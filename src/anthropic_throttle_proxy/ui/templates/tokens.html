@@ -27,6 +27,11 @@
     {% else %}
     <p class="note">This gateway has no usage report.{% if focus_query %} Filtered usage unavailable. Retry when a report is configured.{% endif %}</p>
     {% endif %}
+    {% if bedrock_spend_enabled is defined and bedrock_spend_enabled() %}
+    <section id="bedrock-spend" class="table-panel" tabindex="0" aria-label="Amazon Bedrock spend and burn" hx-get="/ui/bedrock-spend" hx-trigger="load, every 30s [!document.hidden]" hx-target="#bedrock-spend" hx-swap="innerHTML">
+      <p class="muted">Loading…</p>
+    </section>
+    {% endif %}
     <section id="cache" class="table-panel" tabindex="0" aria-label="prompt-cache health" hx-get="/ui/cache" hx-trigger="load, every 60s [!document.hidden]" hx-target="#cache" hx-swap="innerHTML">
       <p class="muted">Loading…</p>
     </section>

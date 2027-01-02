@@ -1,0 +1,94 @@
+{# Amazon Bedrock FinOps card — read-only projection of metered-spend.v2.
+   Pure server-rendered HTML/CSS on Catppuccin tokens; rendered by /ui/bedrock-spend.
+   Token-class shares come from token counts; USD comes from the ledger cost_usd
+   (tier-adjusted by pi-bedrock-cost.ts), never a sum of guessed per-class dollars. #}
+<div class="projects-card bedrock-card" id="bedrock-spend-body">
+  <div class="projects-head">
+    <span><b>Amazon Bedrock · USD spend &amp; burn</b> · ledger USD (tier-adjusted)</span>
+    {% if bedrock.state == "ok" %}
+    <span class="projects-state {{ bedrock.fresh_level }}" title="{% if bedrock.last_ts is not none %}latest ledger turn timestamp {{ bedrock.last_entry_brt }} BRT{% endif %}">{{ bedrock.fresh_label }}</span>
+    <span class="badge">{{ bedrock.policy.badge }}</span>
+    {% if bedrock.policy.cap_detail %}<span class="muted" title="{{ bedrock.policy.cap_detail }}">{{ bedrock.policy.cap_detail }}</span>{% endif %}
+    {% else %}
+    <span class="projects-state crit">unavailable</span>
+    {% endif %}
+  </div>
+
+  {% if bedrock.state == "disabled" %}
+  <p class="muted">Bedrock spend panel is not enabled on this gateway.</p>
+  {% elif bedrock.state == "error" %}
+  <p class="warn" role="status">Bedrock ledger unavailable · {{ bedrock.error }} · file <code>{{ bedrock.file_name }}</code> ({{ bedrock.source }}) · policy: {{ bedrock.policy.badge }}</p>
+  {% else %}
+  <p class="muted">Direct Converse seats append here (not through proxy HTTP) · source: {{ bedrock.source }} (<code>{{ bedrock.file_name }}</code>){% if bedrock.window_truncated %} · bounded 16 MiB tail{% endif %} · policy models: {{ bedrock.policy.models_count }}{% if bedrock.policy.require_explicit_model is sameas true %} · explicit model required{% endif %}</p>
+
+  <div class="bedrock-windows">
+    {% for label, w in (("last 1h", bedrock.w1h), ("last 6h", bedrock.w6h), ("last 24h", bedrock.w24h)) %}
+    <div class="bedrock-window">
+      <div class="muted">{{ label }} · <b>{{ w.requests }}</b> requests</div>
+      <div class="bedrock-usd">{{ w.cost_label }}</div>
+      <div class="muted">run-rate burn {{ w.burn_label }} · ledger USD</div>
+      <ul class="bedrock-classes">
+        {% for c in w.classes %}
+        <li><span class="u-key u-{{ c.bar_class }}" aria-hidden="true"></span>{{ c.label }}: <b>{{ c.tokens_label }}</b> ({{ c.share_pct }}%)</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="bedrock-flex-row">
+    <span>Flex savings vs Standard (24h): <b>{{ bedrock.flex_savings_label }}</b></span>
+    <span class="muted" title="Class USD is not estimated without a published rate table; savings only sums models with verified Standard rates.">{{ bedrock.flex_savings_note }}</span>
+    {% if bedrock.tiers_24h %}
+    <span>24h tiers: {% for t in bedrock.tiers_24h %}<span class="badge">{{ t.tier }} · {{ t.requests }} req</span>{% endfor %}</span>
+    {% endif %}
+    {% if bedrock.torn_lines or bedrock.malformed_lines %}
+    <span class="warn" title="Partial last line from concurrent writers or malformed rows skipped safely">{{ bedrock.torn_lines }} torn last · {{ bedrock.malformed_lines }} malformed skipped</span>
+    {% endif %}
+  </div>
+
+  <h2 class="usage-title">Hourly ledger USD · last 12h</h2>
+  <div class="bedrock-bars" role="img" aria-label="Hourly Bedrock ledger spend for the last 12 hours">
+    {% for h in bedrock.hourly_12h %}
+    <div class="bedrock-bar-col" title="{{ h.tip }}">
+      <span class="bedrock-bar-val">{{ h.cost_label }}</span>
+      <span class="bedrock-bar-track"><i class="bedrock-bar-fill" style="height: {{ h.pct }}%"></i></span>
+      <span class="muted bedrock-bar-label">{{ h.label }}</span>
+    </div>
+    {% endfor %}
+  </div>
+
+  <h2 class="usage-title">Per-model · last 24h · token shares, ledger USD</h2>
+  <table class="projects-table bedrock-table">
+    <thead>
+      <tr>
+        <th scope="col">model</th>
+        <th scope="col" class="num">requests</th>
+        <th scope="col" class="num">ledger USD</th>
+        <th scope="col" class="num"><span class="u-key u-fresh_input" aria-hidden="true"></span>fresh input</th>
+        <th scope="col" class="num"><span class="u-key u-cache_write" aria-hidden="true"></span>cache write</th>
+        <th scope="col" class="num"><span class="u-key u-cache_read" aria-hidden="true"></span>cache read</th>
+        <th scope="col" class="num"><span class="u-key u-output" aria-hidden="true"></span>output</th>
+        <th scope="col">tiers</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in bedrock.models_24h %}
+      <tr>
+        <td><code>{{ m.model }}</code>{% if not m.rates_known %} <span class="muted" title="Rates not published in table; USD is ledger only">unrated</span>{% endif %}</td>
+        <td class="num">{{ m.requests }}</td>
+        <td class="num">{{ m.cost_label }}</td>
+        <td class="num" title="{{ m.counts.input }} tokens">{{ m.count_labels.input }}</td>
+        <td class="num" title="{{ m.counts.cacheWrite }} tokens">{{ m.count_labels.cacheWrite }}</td>
+        <td class="num" title="{{ m.counts.cacheRead }} tokens">{{ m.count_labels.cacheRead }}</td>
+        <td class="num" title="{{ m.counts.output }} tokens">{{ m.count_labels.output }}</td>
+        <td class="muted">{{ m.tiers }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">no Bedrock turns in the last 24h</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Token classes are reported as exact token counts; percentage shares are of additive tokens. Flex savings and burn use ledger USD (tier-adjusted), never estimated class dollars mixed into totals.</p>
+  {% endif %}
+</div>

@@ -82,6 +82,13 @@
       <p class="muted">Loading…</p>
     </section>
     {% endif %}
+
+    {# Amazon Bedrock FinOps — ledger USD from direct Converse seats (metered-spend.v2). #}
+    {% if bedrock_spend_enabled is defined and bedrock_spend_enabled() %}
+    <section id="bedrock-spend" class="table-panel" tabindex="0" aria-label="Amazon Bedrock spend and burn" hx-get="/ui/bedrock-spend" hx-trigger="load, every 30s [!document.hidden]" hx-target="#bedrock-spend" hx-swap="innerHTML">
+      <p class="muted">Loading…</p>
+    </section>
+    {% endif %}
   </main>
 
   <div class="bottom-bar">

@@ -9799,6 +9799,9 @@ def main() -> None:
     from .api_capacity import attach_api_capacity_globals
 
     attach_api_capacity_globals(app)  # api-capacity card flag, needs the jinja env
+    from .ui.bedrock_spend import attach_bedrock_spend
+
+    attach_bedrock_spend(app)  # Amazon Bedrock FinOps: read-only, tail-bounded
     app.router.add_route("*", "/{path:.*}", handler)
     if config.log_mode:
         log(f"invalid THROTTLE_QUEUE_MODE={config.log_mode!r}; falling back to off")
