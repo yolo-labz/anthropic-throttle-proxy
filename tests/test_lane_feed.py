@@ -371,6 +371,54 @@ def test_claude_law_ahead_low_and_gateway_clock_staleness():
     assert lane_feed.lane_status_map(fempty)["anthropic:proxy"] == "Unknown"
 
 
+def test_claude_passed_reset_since_observation_is_unknown_not_open():
+    """Admission drops reset_7d once it passes, but keeps publishing pre-reset util_7d.
+
+    When the 7d reset elapsed AFTER the sample was taken (obs < reset <= now),
+    the cached 50% reading describes a closed cycle. Dropping reset_7d before
+    evaluation erased that evidence and reported Open on a stale reading.
+    """
+    obs = 1_800_000_000.0
+    now = obs + 60.0
+    reset = obs + 30.0  # obs < reset < now
+    base = {
+        "label": "acct-a",
+        "util_7d": 0.50,
+        "reset_7d": reset,
+        "observed_at": _iso(obs),
+        "burn_per_h": 0.0,
+        "stale": False,
+    }
+    report = _report_with(generated_at=_iso(now))
+
+    for extra in ({}, {"util_5h": 0.25, "reset_5h": now + 3600}):
+        acc = {**base, **extra}
+        adm = {"weekly_pacing": {"mode": "observe", "accounts": [acc]}}
+        feed = lane_feed.build_lane_feed(
+            report, now=now, admission=adm, health={"upstream_egress_ok": True}
+        )
+        lane = _lane_by_id(feed, "anthropic:proxy")
+        lim7 = next(m for m in lane["limits"] if m["id"] == "7d")
+        assert lim7["reset"]["kind"] == "exact"
+        assert lim7["reset"]["at"] == reset
+        assert lim7["reset"]["passed"] is True
+        assert lane["status"] == "Unknown", (extra, lane)
+        assert "reset" in lane["reason"]
+
+    # A live 7d reset alongside an unexpired 5h reset still reads as fresh.
+    live = {
+        **base,
+        "reset_7d": now + 86400,
+        "util_5h": 0.25,
+        "reset_5h": now + 3600,
+    }
+    adm_live = {"weekly_pacing": {"mode": "observe", "accounts": [live]}}
+    fresh = lane_feed.build_lane_feed(
+        report, now=now, admission=adm_live, health={"upstream_egress_ok": True}
+    )
+    assert _lane_by_id(fresh, "anthropic:proxy")["status"] == "Open"
+
+
 # ---------------------------------------------------------------------------
 # Rate, look-back, forecast, pace
 # ---------------------------------------------------------------------------

@@ -588,7 +588,7 @@ def _anthropic_lane(
         src_ref="/weekly_pacing/accounts/0",
     )
     lim7["window"] = {"seconds": 7 * 86400}
-    lim7["reset"] = _reset_epoch(reset_7d if reset_ok else None, now)
+    lim7["reset"] = _reset_epoch(reset_7d, now)
     rate7 = (
         _rate(
             burn * 100.0,
