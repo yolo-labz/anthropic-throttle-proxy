@@ -27,10 +27,12 @@ class Bifrost(GroupedProcessTarget):
     `BIFROST_SETUP_TOKEN`, the target sets `allow_direct_keys` and clears `enforce_auth_on_inference`, because
     the default demands a generated virtual key (`x-bf-vk`) in place of the harness bearer. The same
     `PUT /api/config` raises `log_retention_days` from 0 to 1: the API rejects 0, the shipped default.
-    `GOGC` is lowered to hold one process near 260–390 MiB resident. Every boot of a fresh app dir seeds a
-    37 MiB catalogue from 17k model-parameter records: 20–35 s on one CPU, and later boots of the same app
-    dir re-sync at times, so readiness allows 120 s. The Anthropic API lives under `/anthropic`, so `base`
-    carries that prefix and `health_url` goes back to the root, where Bifrost answers `/health`.
+    `GOGC` is lowered to hold one process near 260–390 MiB resident. Fresh app dirs otherwise download and
+    seed ~26k pricing/model-parameter rows from `getbifrost.ai` over concurrent SQLite transactions, which
+    can block cold boot past 120 s or exit fatal on `database is locked` under host load. Each process gets
+    a local `file://` datasheet of only the harness models (`framework.pricing` URLs, including MCP library),
+    so boot performs no catalogue downloads and no bulk SQLite sync. The Anthropic API lives under
+    `/anthropic`, so `base` carries that prefix and `health_url` goes back to the root, where `/health` lives.
     """
 
     name = "bifrost"
@@ -61,7 +63,32 @@ class Bifrost(GroupedProcessTarget):
                     "buffer_size": 5000,
                 },
             }
-        return {"default_provider": self.groups[key][0], "providers": providers}
+        from ..checks import MODELS
+
+        sheet = self.workdir / f"{key}-datasheet.json"
+        entry = {
+            "input_cost_per_token": 0.0,
+            "output_cost_per_token": 0.0,
+            "max_tokens": 4096,
+            "max_input_tokens": 200000,
+            "max_output_tokens": 8192,
+            "litellm_provider": "anthropic",
+            "mode": "chat",
+        }
+        sheet.write_text(json.dumps({MODELS[p]: entry for p in self.groups[key]}) + "\n")
+        mcp_sheet = self.workdir / f"{key}-mcp-library.json"
+        mcp_sheet.write_text("{}\n")
+        return {
+            "default_provider": self.groups[key][0],
+            "providers": providers,
+            "framework": {
+                "pricing": {
+                    "pricing_url": sheet.as_uri(),
+                    "model_parameters_url": sheet.as_uri(),
+                    "mcp_library_url": mcp_sheet.as_uri(),
+                }
+            },
+        }
 
     def _env(self, key: str) -> dict[str, str]:
         return super()._env(key, {"BIFROST_SETUP_TOKEN": self.setup_token, "GOGC": "20", "GOMEMLIMIT": "200MiB"})
