@@ -625,6 +625,100 @@ def test_generated_text_with_numeric_code_is_not_an_error():
     assert minimax.response_code(body) is None
 
 
+def sse_delta(text: str, n: int = 1) -> bytes:
+    return (
+        b"event: content_block_delta\ndata: "
+        + json.dumps(
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text * n},
+            }
+        ).encode()
+        + b"\n\n"
+    )
+
+
+def sse_error(message: str, **extra) -> bytes:
+    err = {"type": "rate_limit_error", "message": message, **extra}
+    return b"event: error\ndata: " + json.dumps({"type": "error", "error": err}).encode() + b"\n\n"
+
+
+async def assert_midstream_2056_closes(fake_gateway, body: bytes, *, second_stream: bool):
+    calls = 0
+
+    async def upstream(request):
+        nonlocal calls
+        calls += 1
+        return web.Response(body=body, content_type="text/event-stream")
+
+    async with fake_gateway(upstream) as client:
+        first = await post(client, stream=True)
+        second = await post(client, stream=second_stream)
+    assert first[0] == 200 and b"2056" in first[1]
+    assert second[0] == 429 and second[2]["x-should-retry"] == "false"
+    assert calls == 1
+    assert minimax.initialize().entries[_FP]["code"] == "2056"
+
+
+async def test_midsseam_2056_error_after_long_text_closes_weekly_plan(fake_gateway):
+    """A 2056 error event past the 64 KiB head cut must not vanish from capture."""
+    pad = sse_delta("x", 85000)
+    err = sse_error("Token Plan weekly (2056)")
+    # >65 KiB padding on both sides puts the 2056 frame in the discarded middle.
+    body = pad + err + sse_delta("y", 90000) + _SSE
+    err_end = body.find(b"2056") + len(b"2056")
+    assert 65536 < body.find(b"2056") and err_end < len(body) - 65536
+    await assert_midstream_2056_closes(fake_gateway, body, second_stream=True)
+
+
+async def test_oversized_sse_error_line_and_split_chunks_still_close_plan(fake_gateway):
+    # Stop bytes in the tail make an unexamined capture look like a completion.
+    body = sse_error("weekly quota (2056)", request_id="r" * 140000) + _SSE
+    await assert_midstream_2056_closes(fake_gateway, body, second_stream=False)
+
+
+def test_incremental_sse_scan_ignores_text_quoting_codes_and_prefers_terminal():
+    cap = minimax.ResponseCapture("")
+    # Generated text contains JSON-looking text and "(2056)", but inside a text delta.
+    text_payload = sse_delta('Example code: {"error":{"code":"2056"}} (2056) ', 8)
+    for i in range(0, len(text_payload), 17):
+        cap.feed(text_payload[i : i + 17])
+    assert cap.observed_code is None
+
+    line = b"data: " + json.dumps({"type": "error", "error": {"message": "weekly (2056)"}}).encode()
+    for i in range(0, len(line), 7):
+        cap.feed(line[i : i + 7])
+    cap.feed(b"\n\n")
+    assert cap.observed_code == "2056"
+    later = (
+        b"data: "
+        + json.dumps({"type": "error", "error": {"message": "rate (1039)"}}).encode()
+        + b"\n\n"
+    )
+    cap.feed(later)
+    assert cap.observed_code == "2056"
+
+
+async def test_generated_text_quoting_2056_across_middle_does_not_close_plan(fake_gateway):
+    calls = 0
+
+    async def upstream(request):
+        nonlocal calls
+        calls += 1
+        quoted = sse_delta('note "error":{"code":"2056"} weekly (2056) ', 120)
+        return web.Response(
+            body=quoted + sse_delta("tail ", 6000) + _SSE, content_type="text/event-stream"
+        )
+
+    async with fake_gateway(upstream) as client:
+        first = await post(client, stream=True)
+        second = await post(client, stream=True)
+    assert calls == 2
+    assert first[0] == second[0] == 200
+    assert minimax.initialize().entries.get(_FP) is None
+
+
 async def test_weekly_exhaustion_dominates_newer_transient_and_preserves_retry_after(tmp_path):
     now = time.time()
     path = tmp_path / "observation.json"

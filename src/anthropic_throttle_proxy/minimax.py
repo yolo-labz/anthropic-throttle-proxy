@@ -33,6 +33,7 @@ _TRANSIENT = {"1039", "2062"}
 _TERMINAL = {"2056", "2067"}
 _CODES = _TRANSIENT | _TERMINAL
 _MAX_FILE_BYTES = 1024 * 1024
+_MAX_SSE_LINE = 1024 * 1024
 _MAX_ENTRIES = 1024
 _POSITIVE_FRESH_S = 300.0
 _FUTURE_SKEW_S = 5.0
@@ -679,6 +680,10 @@ async def observe_response(
     if error or not fingerprint:
         return status, {}
     code = response_code(body)
+    capture = request.get(_CAPTURE)
+    observed = capture.observed_code if isinstance(capture, ResponseCapture) else None
+    if code is None or (code in _TRANSIENT and observed in _TERMINAL):
+        code = observed
     confirmed = 200 <= status < 300 and code is None and _successful_body(body)
     current = initialize()
     bid = _PREFIX + fingerprint
@@ -743,6 +748,31 @@ class ResponseCapture:
         self.tail = bytearray()
         self.failed = False
         self.total = 0
+        # Incremental SSE data-line scan so a mid-stream 2056 outside the 64 KiB
+        # head/tail window is still classified. Only full JSON data: lines with an
+        # error/base_resp code count; assistant text quoting codes never matches.
+        self.observed_code: str | None = None
+        self._sse_line = bytearray()
+
+    def _scan_sse(self, decoded: bytes) -> None:
+        if self.observed_code in _TERMINAL or not decoded:
+            return
+        lines = (bytes(self._sse_line) + decoded).split(b"\n")
+        for raw in lines[:-1]:
+            if len(raw) <= _MAX_SSE_LINE and raw.rstrip(b"\r").startswith(b"data:"):
+                code = _json_code(_decode_json(raw.rstrip(b"\r")[5:].strip()))
+                if code in _CODES and (
+                    self.observed_code is None
+                    or self.observed_code not in _TERMINAL
+                    or code in _TERMINAL
+                ):
+                    self.observed_code = code
+                    if code in _TERMINAL:
+                        self._sse_line.clear()
+                        return
+        self._sse_line.clear()
+        if len(lines[-1]) <= _MAX_SSE_LINE:
+            self._sse_line.extend(lines[-1])
 
     def feed(self, chunk: bytes) -> None:
         if self.failed:
@@ -755,6 +785,7 @@ class ResponseCapture:
         except zlib.error:
             self.failed = True
             return
+        self._scan_sse(decoded)
         self.total += len(decoded)
         self.head.extend(decoded[: max(0, 65536 - len(self.head))])
         self.tail.extend(decoded[-65536:])
