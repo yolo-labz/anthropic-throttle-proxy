@@ -4265,7 +4265,10 @@ async def _pipe_sse_upstream(
     captured = bytearray()
     cap_limit = 1024 * 1024
     tail = bytearray()
-    _minimax.start_capture(request)  # This transport already decodes upstream encoding.
+    _minimax.start_capture(
+        request,
+        content_type=upstream.headers.get("Content-Type", ""),
+    )  # This transport already decodes upstream encoding.
     ledger_on = config.USAGE_LEDGER_MODE != "off"
     stream_error = True
     try:

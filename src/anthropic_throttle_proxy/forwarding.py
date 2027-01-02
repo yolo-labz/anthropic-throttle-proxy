@@ -399,7 +399,11 @@ async def _stream_response(
         )
     notify_success_headers(request, upstream.status)
     response = web.StreamResponse(status=upstream.status, headers=resp_headers)
-    _minimax.start_capture(request, encoding=upstream.headers.get("Content-Encoding", ""))
+    _minimax.start_capture(
+        request,
+        encoding=upstream.headers.get("Content-Encoding", ""),
+        content_type=upstream.headers.get("Content-Type", ""),
+    )
     await response.prepare(request)
     captured = bytearray()
     cap_limit = 1024 * 1024
