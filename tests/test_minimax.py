@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from anthropic_throttle_proxy import config, forwarding, limiter, minimax, pacing, proxy
 from anthropic_throttle_proxy.ratelimit import _bearer_id
@@ -625,6 +625,100 @@ def test_generated_text_with_numeric_code_is_not_an_error():
     assert minimax.response_code(body) is None
 
 
+def sse_delta(text: str, n: int = 1) -> bytes:
+    return (
+        b"event: content_block_delta\ndata: "
+        + json.dumps(
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text * n},
+            }
+        ).encode()
+        + b"\n\n"
+    )
+
+
+def sse_error(message: str, **extra) -> bytes:
+    err = {"type": "rate_limit_error", "message": message, **extra}
+    return b"event: error\ndata: " + json.dumps({"type": "error", "error": err}).encode() + b"\n\n"
+
+
+async def assert_midstream_2056_closes(fake_gateway, body: bytes, *, second_stream: bool):
+    calls = 0
+
+    async def upstream(request):
+        nonlocal calls
+        calls += 1
+        return web.Response(body=body, content_type="text/event-stream")
+
+    async with fake_gateway(upstream) as client:
+        first = await post(client, stream=True)
+        second = await post(client, stream=second_stream)
+    assert first[0] == 200 and b"2056" in first[1]
+    assert second[0] == 429 and second[2]["x-should-retry"] == "false"
+    assert calls == 1
+    assert minimax.initialize().entries[_FP]["code"] == "2056"
+
+
+async def test_midsseam_2056_error_after_long_text_closes_weekly_plan(fake_gateway):
+    """A 2056 error event past the 64 KiB head cut must not vanish from capture."""
+    pad = sse_delta("x", 85000)
+    err = sse_error("Token Plan weekly (2056)")
+    # >65 KiB padding on both sides puts the 2056 frame in the discarded middle.
+    body = pad + err + sse_delta("y", 90000) + _SSE
+    err_end = body.find(b"2056") + len(b"2056")
+    assert 65536 < body.find(b"2056") and err_end < len(body) - 65536
+    await assert_midstream_2056_closes(fake_gateway, body, second_stream=True)
+
+
+async def test_oversized_sse_error_line_and_split_chunks_still_close_plan(fake_gateway):
+    # Stop bytes in the tail make an unexamined capture look like a completion.
+    body = sse_error("weekly quota (2056)", request_id="r" * 140000) + _SSE
+    await assert_midstream_2056_closes(fake_gateway, body, second_stream=False)
+
+
+def test_incremental_sse_scan_ignores_text_quoting_codes_and_prefers_terminal():
+    cap = minimax.ResponseCapture("")
+    # Generated text contains JSON-looking text and "(2056)", but inside a text delta.
+    text_payload = sse_delta('Example code: {"error":{"code":"2056"}} (2056) ', 8)
+    for i in range(0, len(text_payload), 17):
+        cap.feed(text_payload[i : i + 17])
+    assert cap.observed_code is None
+
+    line = b"data: " + json.dumps({"type": "error", "error": {"message": "weekly (2056)"}}).encode()
+    for i in range(0, len(line), 7):
+        cap.feed(line[i : i + 7])
+    cap.feed(b"\n\n")
+    assert cap.observed_code == "2056"
+    later = (
+        b"data: "
+        + json.dumps({"type": "error", "error": {"message": "rate (1039)"}}).encode()
+        + b"\n\n"
+    )
+    cap.feed(later)
+    assert cap.observed_code == "2056"
+
+
+async def test_generated_text_quoting_2056_across_middle_does_not_close_plan(fake_gateway):
+    calls = 0
+
+    async def upstream(request):
+        nonlocal calls
+        calls += 1
+        quoted = sse_delta('note "error":{"code":"2056"} weekly (2056) ', 120)
+        return web.Response(
+            body=quoted + sse_delta("tail ", 6000) + _SSE, content_type="text/event-stream"
+        )
+
+    async with fake_gateway(upstream) as client:
+        first = await post(client, stream=True)
+        second = await post(client, stream=True)
+    assert calls == 2
+    assert first[0] == second[0] == 200
+    assert minimax.initialize().entries.get(_FP) is None
+
+
 async def test_weekly_exhaustion_dominates_newer_transient_and_preserves_retry_after(tmp_path):
     now = time.time()
     path = tmp_path / "observation.json"
@@ -838,3 +932,185 @@ async def test_late_retry_after_is_preserved_while_quota_stays_closed_and_after_
     lim = await limiter._get_bearer_limiter(_BID)
     assert await minimax.prepare(_BID, lim) is None
     assert lim.retry_after_remaining() > 7190
+
+
+def _sse_err_data(code: str = "2056") -> bytes:
+    return b"data: " + json.dumps({"base_resp": {"status_code": int(code)}}).encode() + b"\n"
+
+
+def _sse_pad(size: int, sep: bytes = b"\n") -> bytes:
+    return sse_delta("x", size).replace(b"\n", sep)
+
+
+def _feed_in_chunks(cap: minimax.ResponseCapture, data: bytes, size: int) -> None:
+    for i in range(0, len(data), size):
+        cap.feed(data[i : i + size])
+
+
+@pytest.mark.parametrize("content_type", ["application/octet-stream", "text/plain", "audio/mpeg"])
+async def test_non_sse_bodies_never_close_plan_via_mid_body_data(fake_gateway, content_type):
+    forged = b"\n" + _sse_err_data("2056")
+    binary = b"B" * 70000 + forged + b"B" * 70000
+
+    # Unit level: start_capture gates by content_type (case-insensitive).
+    req = make_mocked_request("POST", "/v1/messages")
+    minimax.start_capture(req, content_type=content_type.upper())
+    minimax.capture_chunk(req, binary)
+    capture = minimax.captured_body(req, binary)
+    assert req[minimax._CAPTURE].observed_code is None
+
+    # Non-SSE ResponseCapture also never sets observed_code directly.
+    direct = minimax.ResponseCapture("", content_type)
+    direct.feed(binary)
+    assert direct.observed_code is None
+
+    calls = 0
+
+    async def upstream(request):
+        nonlocal calls
+        calls += 1
+        return web.Response(body=binary, content_type=content_type)
+
+    async with fake_gateway(upstream) as client:
+        first = await post(client, stream=False)
+        second = await post(client, stream=False)
+    assert first[0] == 200 and second[0] == 200
+    assert calls == 2
+    assert minimax.initialize().entries.get(_FP) is None
+    assert capture
+
+
+@pytest.mark.parametrize("content_type", ["TEXT/EVENT-STREAM; charset=utf-8", "text/event-stream"])
+def test_start_capture_content_type_case_insensitive_positive(content_type):
+    req = make_mocked_request("POST", "/v1/messages")
+    minimax.start_capture(req, content_type=content_type)
+    minimax.capture_chunk(req, _sse_err_data("2056") + b"\n")
+    cap = req[minimax._CAPTURE]
+    cap.flush()
+    assert cap.observed_code == "2056"
+
+
+@pytest.mark.parametrize("chunk_size", [4096, 65536, 1048576])
+def test_overlong_sse_line_never_parses_midline_data_until_newline(chunk_size):
+    cap = minimax.ResponseCapture("", "text/event-stream")
+    overlong_prefix = b'data: {"text":"' + b"a" * (minimax._MAX_SSE_LINE + 100)
+    _feed_in_chunks(cap, overlong_prefix, chunk_size)
+    # Continuation of the SAME physical line (no newline before "data:").
+    forged_tail = b'data: {"base_resp":{"status_code":2056}}'
+    _feed_in_chunks(cap, forged_tail, 997)
+    assert cap.observed_code is None
+
+    # Physical newline ends the discarded line; a blank line closes that event,
+    # and the following event is parsed normally.
+    cap.feed(b"\n\n")
+    cap.feed(_sse_err_data("2056") + b"\n\n")
+    assert cap.observed_code == "2056"
+
+
+@pytest.mark.parametrize("sep", [b"\n", b"\r\n", b"\r"])
+@pytest.mark.parametrize("chunk_size", [1, 7, 4096])
+def test_multiline_sse_data_event_joined_until_blank_line(sep, chunk_size):
+    payload = b'{"base_resp":{"status_code":2056},"note":"multiline"}'
+    cut = payload.index(b'"note"')
+    event = (
+        b"event: error"
+        + sep
+        + b"data: "
+        + payload[:cut]
+        + sep
+        + b"data:"
+        + payload[cut:]
+        + sep
+        + sep
+    )
+    body = _sse_pad(90000, sep) + event + _sse_pad(90000, sep)
+    cap = minimax.ResponseCapture("", "text/event-stream")
+    _feed_in_chunks(cap, body, chunk_size)
+    assert cap.observed_code == "2056"
+
+
+@pytest.mark.parametrize("sep", [b"\n", b"\r\n", b"\r"])
+def test_sse_cr_only_and_split_crlf_line_endings(sep):
+    body = (
+        _sse_pad(90000, sep)
+        + _sse_err_data("2056").rstrip(b"\n")
+        + sep
+        + sep
+        + _sse_pad(90000, sep)
+    )
+    cap = minimax.ResponseCapture("", "text/event-stream")
+    _feed_in_chunks(cap, body, 11)
+    assert cap.observed_code == "2056"
+
+    # A lone \r at the end of one chunk followed by \n in the next is ONE line ending.
+    payload = b'{"base_resp":{"status_code":2056},"x":1}'
+    cut = payload.index(b'"x"')
+    cap2 = minimax.ResponseCapture("", "text/event-stream")
+    cap2.feed(b"data: " + payload[:cut] + b"\r")
+    cap2.feed(b"\n" + b"data: " + payload[cut:] + b"\r")
+    cap2.feed(b"\n\r")
+    cap2.feed(b"\n")
+    assert cap2.observed_code == "2056"
+
+
+def test_sse_exact_max_line_length_with_crlf_not_counting_cr():
+    head = b'data: {"base_resp":{"status_code":2056},"pad":"'
+    tail = b'"}'
+    pad_len = minimax._MAX_SSE_LINE - len(head) - len(tail)
+    line = head + b"p" * pad_len + tail
+    assert len(line) == minimax._MAX_SSE_LINE
+    for sep in (b"\n", b"\r\n"):
+        cap = minimax.ResponseCapture("", "text/event-stream")
+        cap.feed(line + sep + sep)
+        assert cap.observed_code == "2056", f"sep={sep!r}"
+
+
+@pytest.mark.parametrize("sep", [b"\n", b"\r\n", b"\r"])
+def test_sse_flush_parses_unterminated_final_event_once(sep):
+    # Unterminated single data line.
+    cap = minimax.ResponseCapture("", "text/event-stream")
+    cap.feed(_sse_err_data("2056").rstrip(b"\n"))
+    cap.flush()
+    cap.flush()  # idempotent
+    cap.feed(b"garbage\n")
+    assert cap.observed_code == "2056"
+
+    # Unterminated multi-line data event at EOF.
+    payload = b'{"base_resp":{"status_code":2056},"note":"eof"}'
+    cut = payload.index(b'"note"')
+    body = b"data: " + payload[:cut] + sep + b"data:" + payload[cut:]
+    cap2 = minimax.ResponseCapture("", "text/event-stream")
+    _feed_in_chunks(cap2, body, 5)
+    cap2.flush()
+    assert cap2.observed_code == "2056"
+
+    # flush() on non-SSE capture never classifies data lines.
+    cap3 = minimax.ResponseCapture("", "application/octet-stream")
+    cap3.feed(body + sep)
+    cap3.flush()
+    assert cap3.observed_code is None
+
+
+def test_sse_scan_1mib_line_in_1kib_chunks_under_50ms():
+    prefix = b'data: {"base_resp":{"status_code":2056},"pad":"'
+    suffix = b'"}\n\n'
+    pad = 1024 * 1024 - len(prefix) - len(suffix)
+    line = prefix + b"p" * pad + suffix
+    assert len(line) == 1024 * 1024
+    best_ms = float("inf")
+    for _ in range(3):
+        cap = minimax.ResponseCapture("", "text/event-stream")
+        t0 = time.perf_counter()
+        _feed_in_chunks(cap, line, 1024)
+        best_ms = min(best_ms, (time.perf_counter() - t0) * 1000)
+        # Structural invariant: 1024 segments joined once at newline, never per chunk.
+        assert cap._sse_parts_len == 0 and cap.observed_code == "2056"
+    assert best_ms < 50, f"1 MiB in 1 KiB chunks took {best_ms:.2f} ms (>= 50 ms)"
+
+
+async def test_multiline_sse_2056_midstream_closes_weekly_plan(fake_gateway):
+    payload = b'{"base_resp":{"status_code":2056},"note":"split-json"}'
+    cut = payload.index(b'"note"')
+    event = b"event: error\ndata: " + payload[:cut] + b"\ndata:" + payload[cut:] + b"\n\n"
+    body = _sse_pad(90000) + event + _sse_pad(90000) + _SSE
+    await assert_midstream_2056_closes(fake_gateway, body, second_stream=False)
